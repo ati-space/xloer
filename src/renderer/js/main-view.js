@@ -1216,7 +1216,7 @@ async function openSettings(section = null) {
           if (r.ok) toast('Yedek geri yüklendi.');
           else if (!r.canceled) toast(r.error, { error: true });
         } else if (data === 'folder') api.openDataDir();
-        else if (data.endsWith('-dir')) {
+        else if (data?.endsWith('-dir')) {
           const key = `${data.slice(0, -4)}Dir`;
           const dir = await api.projects?.pickDir(state.settings[key]);
           // The templates stay where they are when the projects move on to a new folder.
