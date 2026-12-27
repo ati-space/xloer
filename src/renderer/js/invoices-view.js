@@ -10,6 +10,7 @@ import { todayStr } from '../../shared/store.js';
 import { fold } from '../../shared/search.js';
 import { INVOICE_ORDERS, billingYear, formatAmount, formatEuro, invoiceTitle, lastTestDate, parseAmount, parseInvoiceTitle, shiftLabel, sortInvoices, sortedRows, totalAmount } from '../../shared/invoices.js';
 import { readWorkbook } from '../../shared/xlsx.js';
+import { inflateRaw } from './inflate.js';
 import { createInvoiceDash } from './invoice-dash.js';
 import { calendarAnchor, closeCalendar, openCalendar, updateCalendar } from './calendar.js';
 import { formatTrDate, parseTrDate } from '../../shared/dates.js';
@@ -592,9 +593,6 @@ export function createInvoicesView(el, { onToggleSidebar }) {
 
   // ---------------------------------------------------------------- Excel
 
-  const inflateRaw = async (bytes) =>
-    new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
-
   // Reads the sheet's project blocks and adds them straight away; a project
   // whose code is already here is updated. The toast can undo it all.
   async function importFile(file) {
@@ -909,6 +907,21 @@ export function createInvoicesView(el, { onToggleSidebar }) {
     newProject,
     showDeviceNames,
     importFile,
+    // Opens the screen at one card, whatever was searched for before.
+    showInvoice: (id) => {
+      filter = filterInput.value = '';
+      const inv = state.invoices.find((i) => i.id === id);
+      if (yearFilter && inv && billingYear(inv) !== yearFilter) {
+        yearFilter = null;
+        try {
+          localStorage.removeItem(YEAR_KEY);
+        } catch {}
+      }
+      onlyIssues = false;
+      tab = 'cards';
+      focusAfter = { id, f: 'heading' };
+      render(null, { force: true });
+    },
     // Opens the screen filtered to one project code.
     showCode: (code) => {
       filter = filterInput.value = code;

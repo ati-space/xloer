@@ -1,5 +1,5 @@
 // The only bridge between the windows and the main process.
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 function listen(channel, cb) {
   const handler = (_event, payload) => cb(payload);
@@ -23,6 +23,41 @@ contextBridge.exposeInMainWorld('xloer', {
   appInfo: () => ipcRenderer.invoke('app:info'),
   notices: () => ipcRenderer.invoke('app:notices'),
   copyRich: (content) => ipcRenderer.invoke('clipboard:write', content),
+  // The phone as camera; each replies { on, links: [{ name, url }] }.
+  phone: {
+    // at: { id, form } the phone should open, or null.
+    focus: (at) => ipcRenderer.invoke('phone:focus', at),
+    start: () => ipcRenderer.invoke('phone:start'),
+    stop: () => ipcRenderer.invoke('phone:stop'),
+    // { id, form, name } when a form has come from the phone.
+    onSaved: (cb) => listen('phone:saved', cb),
+  },
+  projects: {
+    // A folder chosen by the user, or null.
+    pickDir: (current) => ipcRenderer.invoke('project:pick-dir', current),
+    create: (name, root, customer) => ipcRenderer.invoke('project:create', { name, root, customer }),
+    scan: (id) => ipcRenderer.invoke('project:scan', id),
+    // at: { section, testId, group }; testId and group for a test's own files.
+    pickFiles: (id, at) => ipcRenderer.invoke('project:pick-files', { id, ...at }),
+    addFiles: (id, at, files) => ipcRenderer.invoke('project:add-files', { id, ...at, files: files.map((f) => webUtils.getPathForFile(f)).filter(Boolean) }),
+    open: (id, at, name) => ipcRenderer.invoke('project:open', { id, ...at, name }),
+    thumb: (id, at, name) => ipcRenderer.invoke('project:thumb', { id, ...at, name }),
+    addTest: (id, test) => ipcRenderer.invoke('project:add-test', { id, test }),
+    // Makes the draft report; { name, gaps, warnings }.
+    report: (id) => ipcRenderer.invoke('project:report', id),
+    // First and last day in the test photos, all together and per test.
+    days: (id) => ipcRenderer.invoke('project:days', id),
+    // pages: JPEG bytes of a scanned form.
+    scanForm: (id, form, pages) => ipcRenderer.invoke('project:scan-form', { id, form, pages }),
+    addForms: (id, form, files) => ipcRenderer.invoke('project:add-forms', { id, form, files: files.map((f) => webUtils.getPathForFile(f)).filter(Boolean) }),
+    decode: (file) => ipcRenderer.invoke('project:decode', webUtils.getPathForFile(file)),
+    pdf: (id, name) => ipcRenderer.invoke('project:pdf', { id, name }),
+    send: (id) => ipcRenderer.invoke('project:send', id),
+    // Report templates and example reports, per kind of report.
+    templates: () => ipcRenderer.invoke('template:scan'),
+    pickTemplates: (kind, part) => ipcRenderer.invoke('template:pick-files', { kind, part }),
+    openTemplate: (kind, part, name) => ipcRenderer.invoke('template:open', { kind, part, name }),
+  },
   // Room for the task panel: the main window grows and shrinks by it.
   win: {
     state: () => ipcRenderer.invoke('win:state'),

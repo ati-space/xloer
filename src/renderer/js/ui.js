@@ -157,7 +157,8 @@ addEventListener('blur', () => closeMenus());
 // ---------------------------------------------------------------- dialogs
 
 // Resolves with the clicked button's value, or null when dismissed.
-export function modal({ title, body = '', buttons = [], onOpen, className = '' }) {
+// sticky: a click beside it does not close it (work in it would be lost).
+export function modal({ title, body = '', buttons = [], onOpen, className = '', sticky = false }) {
   return new Promise((resolve) => {
     closeMenus();
     const back = document.createElement('div');
@@ -203,7 +204,7 @@ export function modal({ title, body = '', buttons = [], onOpen, className = '' }
     };
     addEventListener('keydown', onKey, true);
     back.addEventListener('pointerdown', (e) => {
-      if (e.target === back) finish(null);
+      if (e.target === back && !sticky) finish(null);
     });
     back.querySelector('[data-close]').addEventListener('click', () => finish(null));
     document.body.append(back);
@@ -260,6 +261,7 @@ export function confirmModal({ title, message, okLabel = 'Tamam', danger = false
 
 // ---------------------------------------------------------------- toasts
 
+// Returns what takes it away early.
 export function toast(message, { action, error = false, timeout = 4500 } = {}) {
   let host = document.querySelector('.toasts');
   if (!host) {
@@ -283,4 +285,5 @@ export function toast(message, { action, error = false, timeout = 4500 } = {}) {
   }
   host.append(t);
   setTimeout(() => t.remove(), timeout);
+  return () => t.remove();
 }

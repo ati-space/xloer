@@ -8,6 +8,20 @@ export const KINDS = { new: 'Yeni', better: 'İyileştirme', fix: 'Düzeltme' };
 
 export const CHANGELOG = [
   {
+    version: '1.24.0',
+    date: '2026-12-28',
+    title: 'Projeler: klasörler, fotoğraflar, formlar ve taslak rapor',
+    items: [
+      ['new', 'Projeler bölümü: yeni proje açınca klasörleri (teklif, fikstür, test, formlar, rapor) seçtiğiniz konumda oluşur. Dosyaları sekmelere sürükleyip bırakın; hepsi kendi bilgisayarınızda kalır'],
+      ['new', 'Projeler yıla, müşteriye ve duruma göre süzülür. Müşteri proje adından okunur, yanlışsa elle düzeltilir; açıklaması olan projeler işaretlidir'],
+      ['new', 'Cihazlar bölümü: cihaz listesi, kategoriler ve kalibrasyon tarihleri. Projede kullanılan cihazlar listeden işaretlenir'],
+      ['new', 'Rapor taslağı: Word şablonunuz test bilgileri, fotoğraflar ve cihazlarla doldurulur, arkasında DRAFT yazar. Word’de düzenleyip “PDF’e bas” ile PDF alın (Word kurulu olmalı)'],
+      ['new', 'Test takip formları: kâğıt formun resmini çekin, düzleştirilip PDF olarak projeye kaydedilsin. Aynı ağdaki telefon karekodla kamera olarak kullanılabilir'],
+      ['new', 'Projeden “Fatura oluştur”: testler, cihazlar, tarihler ve müşteri Faturalar’a geçer'],
+      ['new', '“Aktar”: proje klasörü, Ayarlar’da seçilen sunucu klasörüne kopyalanır; oradaki dosyalar silinmez'],
+    ],
+  },
+  {
     version: '1.23.0',
     date: '2026-11-16',
     title: 'FastShot 1.3.3: ayarlar korunur, kaydırmalı yakalama, çeviri',

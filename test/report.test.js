@@ -1,0 +1,163 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { allCategories, bothNames, byCategory, calState, categoryOf, instrumentName, parseDay, parseInstrumentWorkbook } from '../src/shared/instruments.js';
+import { dispatch, emptyState, normalizeState } from '../src/shared/store.js';
+import { parseXml, writeXml } from '../src/shared/xml.js';
+import { readZip, writeZip } from '../src/main/zip.js';
+import { buildReport, captionOf, ordered } from '../src/main/report.js';
+
+test('days are read as Excel and people write them', () => {
+  assert.equal(parseDay(46423), '2027-02-05');
+  assert.equal(parseDay('05.01.2027'), '2027-01-05');
+  assert.equal(parseDay('2027-01-05'), '2027-01-05');
+  for (const none of ['N/A', '', null, '31.02.2027', 12]) assert.equal(parseDay(none), null);
+  const i = (cal) => ({ cal });
+  assert.equal(calState(i(null), '2026-12-27'), 'none');
+  assert.equal(calState(i('2026-12-26'), '2026-12-27'), 'over');
+  assert.equal(calState(i('2026-12-27'), '2026-12-27'), 'soon');
+  assert.equal(calState(i('2027-06-01'), '2026-12-27'), 'ok');
+});
+
+test('device names are known in both languages', () => {
+  assert.deepEqual(bothNames('Accelerometer '), { name: 'İvmeölçer', nameEn: 'Accelerometer' });
+  assert.deepEqual(bothNames('ŞERİTMETRE'), { name: 'Şeritmetre', nameEn: 'Tape Measure' });
+  assert.deepEqual(bothNames('Mezür-2'), { name: 'Mezür-2', nameEn: 'Graduated Cylinder-2' });
+  assert.deepEqual(bothNames('Özel Ölçer'), { name: 'Özel Ölçer', nameEn: '' });
+  assert.equal(instrumentName({ name: 'Özel', nameEn: '' }, 'en'), 'Özel');
+});
+
+test('devices fall into groups by name, or into the one chosen', () => {
+  const of = (name, more = {}) => ({ name, nameEn: '', category: '', ...more });
+  assert.equal(categoryOf(of('Elektrodinamik Sarsıcı')), 'Sarsıcılar');
+  assert.equal(categoryOf(of('İKLİMLENDİRME KABİNİ')), 'İklimlendirme Kabinleri');
+  assert.equal(categoryOf(of('Toz Kabini')), 'Diğer Test Kabinleri');
+  assert.equal(categoryOf(of('', { nameEn: 'Data Logger' })), 'Veri Toplama Cihazları');
+  assert.equal(categoryOf(of('Sıcaklık ve Nem Ölçer')), 'Sıcaklık ve Nem Ölçerler');
+  assert.equal(categoryOf(of('Mezür-1')), 'Diğerleri');
+  const list = [of('Mezür-1'), of('Mezür-2', { category: 'Cam' }), of('İvmeölçer')];
+  assert.deepEqual(byCategory(list).map(([c, l]) => [c, l.length]), [['İvmeölçerler', 1], ['Cam', 1], ['Diğerleri', 1]]);
+  assert.deepEqual(allCategories(list).slice(-2), ['Cam', 'Diğerleri']);
+  const s = emptyState();
+  const id = dispatch(s, { type: 'instrument/save', patch: { name: 'Mezür-1', category: ' Cam ' } });
+  dispatch(s, { type: 'instrument/import', items: [{ name: 'Mezür-1', cal: '2028-01-01' }] });
+  assert.deepEqual([s.instruments.length, s.instruments[0].id, s.instruments[0].category, s.instruments[0].cal], [1, id, 'Cam', '2028-01-01']);
+});
+
+test('device tables are found anywhere on the sheet, over gaps and side by side', () => {
+  const head = ['Equipment Name ', 'Brand/Model ', 'Type/Serial Number ', 'Calibration Validity Date '];
+  const rows = [null, [null, ...head, null, ...head], [null, 'Controller', 'A / 1', 77, 46423, null, 'Datalogger', 'B', 'X1', 'N/A', 'Oda 1'], null, [null, 'Accelerometer', 'C', '9', '01.02.2027'], [null, ...head], [null, 'Mezür-1', '-', '-', 47148]];
+  const items = parseInstrumentWorkbook([{ name: 'S', rows }]);
+  assert.deepEqual(items.map((i) => [i.nameEn, i.serial, i.cal, i.note]).sort(), [['Accelerometer', '9', '2027-02-01', ''], ['Controller', '77', '2027-02-05', ''], ['Datalogger', 'X1', null, 'Oda 1'], ['Graduated Cylinder-1', '', '2029-01-30', '']].sort());
+});
+
+test('a list read again updates dates and keeps names changed by hand', () => {
+  const s = emptyState();
+  const items = [{ name: 'İvmeölçer', nameEn: 'Accelerometer', brand: 'D', serial: '1', cal: '2027-01-01', note: '' }, { name: 'Mezür-1', nameEn: '', brand: '', serial: '', cal: null, note: '' }];
+  assert.deepEqual(dispatch(s, { type: 'instrument/import', items }), { added: 2, updated: 0, same: 0 });
+  const id = s.instruments[0].id;
+  dispatch(s, { type: 'instrument/save', id, patch: { name: 'Benim adım' } });
+  assert.deepEqual(dispatch(s, { type: 'instrument/import', items: [{ ...items[0], cal: '2028-01-01' }, items[1]] }), { added: 0, updated: 1, same: 1 });
+  assert.equal(s.instruments[0].name, 'Benim adım');
+  assert.equal(s.instruments[0].cal, '2028-01-01');
+  const p = dispatch(s, { type: 'project/create', no: 1, name: 'P', folder: 'x' });
+  dispatch(s, { type: 'project/update', id: p, patch: { instruments: [id, 'yok', id] } });
+  assert.deepEqual(s.projects[0].instruments, [id]);
+  assert.deepEqual(normalizeState(JSON.parse(JSON.stringify(s))).instruments, s.instruments);
+  dispatch(s, { type: 'instrument/remove', id });
+  assert.deepEqual(s.projects[0].instruments, []);
+  assert.throws(() => dispatch(s, { type: 'instrument/save', patch: { brand: 'x' } }), /boş olamaz/);
+});
+
+test('XML and zip go through unchanged', () => {
+  const xml = '<?xml version="1.0"?><w:a x="1 &gt; 2"><!-- not --><w:b/>a &amp; b <w:c y=\'2\'>ç</w:c></w:a>';
+  assert.equal(writeXml(parseXml(xml)), xml);
+  for (const bad of ['<a><b></a>', '<a>', '<a', 'x < y']) assert.throws(() => parseXml(bad), /bozuk/);
+  const entries = new Map([['[Content_Types].xml', Buffer.from('a'.repeat(5000))], ['word/ş.bin', Buffer.from([1, 2, 3])], ['boş', Buffer.alloc(0)]]);
+  assert.deepEqual([...readZip(writeZip(entries))], [...entries]);
+  assert.throws(() => readZip(Buffer.from('zip değil')), /Word/);
+});
+
+test('captions follow the reports, in both languages', () => {
+  const v = { name: 'Titreşim Testi', nameEn: 'Vibration Test' };
+  assert.equal(captionOf(v, 'once', 'X-Ekseni'), 'X-Ekseni Titreşim Testi Öncesi');
+  assert.equal(captionOf(v, 'sonra', 'X-Ekseni', 'en'), 'After X-Axis Vibration Test');
+  assert.equal(captionOf(v, 'duzenek', 'Z-Ekseni'), 'Z-Ekseni Titreşim Test Düzeneği');
+  assert.equal(captionOf(v, 'veri', 'Y-Ekseni (Kontrol İvmeölçeri)'), 'Y-Ekseni Titreşim Test Verisi (Kontrol İvmeölçeri)');
+  assert.equal(captionOf(v, 'veri', 'Y-Ekseni (Kontrol İvmeölçeri)', 'en'), 'Y-Axis Vibration Test Data (Control Accelerometer)');
+  assert.equal(captionOf({ name: 'Şok', nameEn: '' }, 'once', '', 'en'), 'Before [Şok]');
+  assert.deepEqual(ordered([{ name: 'a' }, { name: 'b' }, { name: 'c' }], ['c', 'a']).map((f) => f.name), ['c', 'a', 'b']);
+});
+
+// A template as small as it can be, with the real ones' headings and tables.
+const p = (text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const row = (...cells) => `<w:tr>${cells.map((c) => `<w:tc>${c ? p(c) : '<w:p/>'}</w:tc>`).join('')}</w:tr>`;
+function template() {
+  const labels = ['Müşterinin adı/adresi', 'İstek numarası', 'Numunenin adı ve tarifi', 'Raporun Sayfa Sayısı', 'Test Adı', 'Test Süresi', 'Test Standardı', 'Karar Kuralı'];
+  const body = [
+    `<w:tbl>${labels.map((l) => row(l, ':', '')).join('')}</w:tbl>`,
+    `<w:tbl>${row('Kaşe', 'Yayımlandığı Tarih', 'Deney Sorumlusu', 'Onaylayan')}${row('', '', '', '')}</w:tbl>`,
+    `<w:tbl>${row('Ekipman Adı', 'Marka', 'Seri', 'Tarih')}${row('', '', '', '')}${row('', '', '', '')}</w:tbl>`,
+    ...['TESTLER', '...... TESTİ', 'TEST PROSEDÜRÜ', 'ÖRNEK METİN', 'TEST DÜZENEĞİ', 'TEST VERİSİ', '..... TESTİ', 'FOTOĞRAFLAR', 'ÖRNEK FOTO', 'SONUÇ', 'EKLER', 'ÖRNEK EK'].map(p),
+  ].join('');
+  const wrap = (tag, x) => Buffer.from(`<w:${tag} xmlns:w="w">${x}</w:${tag}>`);
+  return writeZip(
+    new Map([
+      ['[Content_Types].xml', Buffer.from('<Types><Default Extension="xml" ContentType="application/xml"/></Types>')],
+      ['word/document.xml', wrap('document', `<w:body>${body}<w:sectPr/></w:body>`)],
+      ['word/_rels/document.xml.rels', Buffer.from('<Relationships></Relationships>')],
+      ['word/header1.xml', wrap('hdr', `<w:tbl>${row('AB')}${row('000')}${row('00-00')}</w:tbl>`)],
+    ]),
+  );
+}
+const plain = (xml) => xml.replace(/<\/w:p>/g, '\n').replace(/<[^>]*>/g, '');
+
+test('a draft takes everything from the project and marks what is missing', async () => {
+  const s = emptyState();
+  dispatch(s, { type: 'instrument/import', items: [{ name: 'İvmeölçer', nameEn: 'Accelerometer', brand: 'D', serial: '42', cal: '2027-02-05' }] });
+  const id = dispatch(s, { type: 'project/create', no: 1, name: 'Bir', folder: 'x' });
+  const t1 = dispatch(s, { type: 'project/add-test', id, test: { name: 'Titreşim Testi', folder: 'A', standard: 'ISO 1', procedure: '{standart} uygulanır.\n• [ivme] ile {süre}', result: 'Kırık yok.', captions: { once: { 'x.jpg': 'X-Ekseni', 'y.jpg': 'Y-Ekseni' }, sonra: { 'x.jpg': 'X-Ekseni', 'y.jpg': 'Y-Ekseni' } } } });
+  dispatch(s, { type: 'project/add-test', id, test: { name: 'Şok Testi', folder: 'B' } });
+  dispatch(s, { type: 'project/update', id, patch: { report: 'akredite', info: { customer: 'A & B <Ltd>', reportNo: 'AR-1', issued: '05.03.2027' } } });
+  const project = s.projects[0];
+  const list = (...names) => names.map((name) => ({ name }));
+  const r = await buildReport({
+    template: template(),
+    project,
+    instruments: s.instruments,
+    files: { [t1]: { veri: list('a.csv'), once: list('x.jpg', 'y.jpg'), sonra: list('x.jpg', 'y.jpg') } },
+    pathOf: (t, g, n) => `${t.id}/${g}/${n}`,
+    loadPicture: async (f) => (f.endsWith('.csv') ? null : { data: Buffer.from(f), ext: 'jpeg', width: 400, height: 300 }),
+  });
+  const zip = readZip(r.bytes);
+  const xml = zip.get('word/document.xml').toString();
+  parseXml(xml);
+  const text = plain(xml);
+  assert.match(text, /A &amp; B &lt;Ltd&gt;/);
+  assert.match(text, /İvmeölçer\nD\n42\n05\.02\.2027/);
+  assert.match(text, /TİTREŞİM TESTİ\nTEST PROSEDÜRÜ\nISO 1 uygulanır\.\n•\[ivme\] ile \[Test süresi\]/);
+  assert.match(text, /ŞOK TESTİ\nTEST PROSEDÜRÜ\n\[Test prosedürü yazılmadı\]/);
+  // Before and after of an axis stand together.
+  assert.deepEqual(text.match(/Fotoğraf 5\.\d\. .*/g), ['Fotoğraf 5.1. X-Ekseni Titreşim Testi Öncesi', 'Fotoğraf 5.2. X-Ekseni Titreşim Testi Sonrası', 'Fotoğraf 5.3. Y-Ekseni Titreşim Testi Öncesi', 'Fotoğraf 5.4. Y-Ekseni Titreşim Testi Sonrası']);
+  assert.ok(!/ÖRNEK/.test(text));
+  // A result is never invented.
+  assert.match(text, /SONUÇ\nTİTREŞİM TESTİ\nKırık yok\.\nŞOK TESTİ\n\[Test sonucu yazılmadı\]/);
+  assert.equal(r.gaps.includes('İstek numarası'), true);
+  assert.equal((xml.match(/w:highlight/g) ?? []).length >= r.gaps.length, true);
+  assert.ok(r.warnings.some((w) => w.includes('a.csv')));
+  assert.equal([...zip.keys()].filter((k) => k.startsWith('word/media/')).length, 4);
+  assert.match(zip.get('[Content_Types].xml').toString(), /Extension="jpeg"/);
+  const header = zip.get('word/header1.xml').toString();
+  assert.match(plain(header), /AB\nAR-1\n03-27/);
+  assert.match(header, /Calibri.*string="DRAFT"/);
+  assert.ok(!/EKLER/.test(text));
+  assert.match(xml, /<w:sectPr\/><\/w:body>/);
+});
+
+test('a file that is not the template is refused', async () => {
+  const s = emptyState();
+  dispatch(s, { type: 'project/create', no: 1, name: 'Bir', folder: 'x' });
+  const args = { project: s.projects[0], instruments: [], files: {}, pathOf: () => '', loadPicture: async () => null };
+  await assert.rejects(buildReport({ ...args, template: Buffer.from('x') }), /Word/);
+  const other = writeZip(new Map([['word/document.xml', Buffer.from('<w:document><w:body><w:p/></w:body></w:document>')], ['word/_rels/document.xml.rels', Buffer.from('<Relationships></Relationships>')], ['[Content_Types].xml', Buffer.from('<Types/>')]]));
+  await assert.rejects(buildReport({ ...args, template: other }), /başlıklar yok/);
+});

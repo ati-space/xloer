@@ -3,10 +3,13 @@
 // This module has no Electron or DOM dependencies so it runs in node tests,
 // the main process and (for the browser preview) in a renderer.
 
-import { assignCustomers } from './customers.js';
+import { assignCustomers, customerKey } from './customers.js';
 import { DEFAULT_PALETTE, PALETTES } from './themes.js';
 import { DEFAULT_DEVICES, DEFAULT_TEST_TYPES } from './invoices.js';
 import { merges118, similarGroups } from './devices.js';
+import { PROJECT_STATUSES, REPORT_FIELDS, REPORT_KINDS, TEST_GROUPS, projectYear } from './projects.js';
+import { knownCustomers, projectCustomer, titleFacts } from './project-facts.js';
+import { parseDay, sameInstrument } from './instruments.js';
 
 const SCHEMA_VERSION = 1;
 export const INBOX_ID = 'inbox';
@@ -38,6 +41,13 @@ function defaultSettings() {
     autoUpdate: true,
     // FastShot (screenshots, recording, the file wheel) while Xloer runs (src/main/fastshot.js).
     fastshot: true,
+    // Where new project folders are made; '' until one is chosen.
+    projectsDir: '',
+    // Report templates and example reports, shared by every project; set on first use.
+    templatesDir: '',
+    // Where projects are copied to on request: the server and M-Files' drive.
+    serverDir: '',
+    mfilesDir: '',
     trayHintShown: false,
     // 1.18.0 merged test systems once; 1.19.0 undid some of it, 1.20.0 the
     // rest, putting names of one system under its main name (device/repair-names).
@@ -67,6 +77,9 @@ export function emptyState() {
     tasks: [],
     tags: [],
     invoices: [],
+    projects: [],
+    // "Cihazlar" (instruments.js): test equipment for the reports.
+    instruments: [],
     stages: defaultStages(),
     devices: DEFAULT_DEVICES.map((d) => ({ ...d })),
     testTypes: [...DEFAULT_TEST_TYPES],
@@ -121,6 +134,10 @@ function normalizeSettings(raw = {}) {
     autoUpdate: typeof raw.autoUpdate === 'boolean' ? raw.autoUpdate : d.autoUpdate,
     // 1.21.0 called it fileWheel and ran only the file wheel.
     fastshot: typeof raw.fastshot === 'boolean' ? raw.fastshot : typeof raw.fileWheel === 'boolean' ? raw.fileWheel : d.fastshot,
+    projectsDir: str(raw.projectsDir, d.projectsDir),
+    templatesDir: str(raw.templatesDir, d.templatesDir),
+    serverDir: str(raw.serverDir, d.serverDir),
+    mfilesDir: str(raw.mfilesDir, d.mfilesDir),
     trayHintShown: !!raw.trayHintShown,
     devicesMergedByName: !!raw.devicesMergedByName,
     devicesRepaired: !!raw.devicesRepaired,
@@ -236,6 +253,10 @@ export function normalizeState(raw) {
   s.tags = tags;
   for (const t of s.tasks) for (const name of t.tags) ensureTag(s, name);
   normalizeInvoiceData(s, raw);
+  const instrumentIds = new Set();
+  s.instruments = (Array.isArray(raw.instruments) ? raw.instruments : []).map(normalizeInstrument).filter((i) => i && !instrumentIds.has(i.id) && instrumentIds.add(i.id));
+  const projectIds = new Set();
+  s.projects = (Array.isArray(raw.projects) ? raw.projects : []).map(normalizeProject).filter((p) => p && !projectIds.has(p.id) && projectIds.add(p.id));
   s.stages = normalizeStages(raw.stages);
   for (const t of s.tasks) {
     if (Number.isInteger(t.stage)) t.stage = Array.isArray(raw.stages) ? null : (s.stages[t.stage]?.id ?? null);
@@ -285,6 +306,70 @@ function normalizeInvoice(i) {
     createdAt,
     updatedAt: num(i.updatedAt) ?? createdAt,
   };
+}
+
+// A project's files live in its folder (src/main/projects.js), not here.
+function normalizeProject(p) {
+  if (!p || typeof p.id !== 'string') return null;
+  const createdAt = num(p.createdAt) ?? Date.now();
+  return {
+    id: p.id,
+    name: str(p.name, 'Adsız proje').trim(),
+    // Typed when the title names the wrong one; '': read from the title.
+    customer: str(p.customer, '').trim(),
+    folder: str(p.folder, ''),
+    // "Açıklama": free text about the project.
+    notes: str(p.notes, '').trimEnd(),
+    // The first drafts only knew done or not.
+    status: PROJECT_STATUSES.some((x) => x.id === p.status) ? p.status : p.done ? 'done' : 'active',
+    // Reopened by hand with every section filled: not closed by itself again.
+    keepOpen: !!p.keepOpen,
+    // The kind of report to prepare: an id from REPORT_KINDS.
+    report: REPORT_KINDS.some((k) => k.id === p.report) ? p.report : null,
+    // What goes on the report's first pages (REPORT_FIELDS).
+    info: Object.fromEntries(REPORT_FIELDS.map((f) => [f.key, str(p.info?.[f.key], '').trim()])),
+    // The report's tests, in its order.
+    tests: normalizeTests(p.tests),
+    // Its equipment, by id and in the report's order.
+    instruments: [...new Set((Array.isArray(p.instruments) ? p.instruments : []).filter((x) => typeof x === 'string'))],
+    // Its card on Faturalar, once made from here.
+    invoiceId: typeof p.invoiceId === 'string' ? p.invoiceId : null,
+    createdAt,
+    updatedAt: num(p.updatedAt) ?? createdAt,
+  };
+}
+
+function normalizeTests(raw) {
+  const ids = new Set();
+  const folders = new Set();
+  return (Array.isArray(raw) ? raw : []).flatMap((t) => {
+    if (typeof t?.id !== 'string' || !str(t.folder, '') || ids.has(t.id) || folders.has(t.folder)) return [];
+    ids.add(t.id);
+    folders.add(t.folder);
+    const out = { id: t.id, folder: t.folder };
+    for (const k of ['name', 'nameEn', 'standard', 'duration', 'procedure', 'procedureEn', 'result', 'resultEn']) out[k] = str(t[k], '').trim();
+    out.name ||= t.folder;
+    // Files by hand order, and what is added to a file's caption ("X-Ekseni").
+    out.order = {};
+    out.captions = {};
+    for (const g of TEST_GROUPS) {
+      const order = t.order?.[g.key];
+      if (Array.isArray(order) && order.length) out.order[g.key] = order.filter((n) => typeof n === 'string');
+      const captions = Object.entries(t.captions?.[g.key] ?? {}).filter(([, v]) => typeof v === 'string' && v.trim());
+      if (captions.length) out.captions[g.key] = Object.fromEntries(captions.map(([n, v]) => [n, v.trim()]));
+    }
+    return [out];
+  });
+}
+
+function normalizeInstrument(i) {
+  if (!i || typeof i.id !== 'string') return null;
+  const out = { id: i.id };
+  for (const k of ['name', 'nameEn', 'brand', 'serial', 'note', 'category', 'system']) out[k] = str(i[k], '').trim();
+  if (!out.name && !out.nameEn) return null;
+  // null: needs no calibration ("N/A").
+  out.cal = parseDay(i.cal);
+  return out;
 }
 
 // Files written before invoices existed get the default devices and tests.
@@ -503,6 +588,12 @@ function cleanPatch(state, task, patch = {}) {
     task.tags = uniqueStrings(patch.tags);
     for (const g of task.tags) ensureTag(state, g);
   }
+}
+
+function mustFindProject(s, id) {
+  const p = s.projects.find((x) => x.id === id);
+  if (!p) throw new Error('Proje bulunamadı');
+  return p;
 }
 
 const handlers = {
@@ -870,6 +961,126 @@ const handlers = {
     const next = normalizeState(state);
     for (const k of Object.keys(s)) delete s[k];
     Object.assign(s, next);
+  },
+
+  // ---------------------------------------------------------------- projects
+
+  // Its folder has been made by then (main.js, project:create).
+  'project/create'(s, { name, customer, folder }) {
+    const project = normalizeProject({ id: uid('p'), name, customer, folder });
+    s.projects.push(project);
+    return project.id;
+  },
+
+  'project/update'(s, { id, patch = {} }) {
+    const i = s.projects.findIndex((p) => p.id === id);
+    if (i < 0) throw new Error('Proje bulunamadı');
+    const { status, keepOpen, report, folder, notes, info, instruments, customer } = { ...s.projects[i], ...patch };
+    const known = instruments.filter((id) => s.instruments.some((x) => x.id === id));
+    const before = projectCustomer(s.projects[i], knownCustomers(s));
+    s.projects[i] = normalizeProject({ ...s.projects[i], customer, status, keepOpen, report, folder, notes, info: { ...s.projects[i].info, ...info }, instruments: known, updatedAt: Date.now() });
+    // Its invoice follows, unless another name was typed there.
+    const inv = 'customer' in patch && s.invoices.find((x) => x.id === s.projects[i].invoiceId);
+    if (inv && (!inv.customer || customerKey(inv.customer) === customerKey(before))) inv.customer = projectCustomer(s.projects[i], knownCustomers(s));
+  },
+
+  // A test's folders have been made by then (main.js, project:add-test).
+  'project/add-test'(s, { id, test }) {
+    const p = mustFindProject(s, id);
+    const testId = uid('t');
+    p.tests = normalizeTests([...p.tests, { ...test, id: testId }]);
+    p.updatedAt = Date.now();
+    return testId;
+  },
+
+  // Its folder keeps the name it was made with.
+  'project/update-test'(s, { id, testId, patch = {} }) {
+    const p = mustFindProject(s, id);
+    p.tests = normalizeTests(p.tests.map((t) => (t.id === testId ? { ...t, ...patch, id: t.id, folder: t.folder } : t)));
+    p.updatedAt = Date.now();
+  },
+
+  'project/move-test'(s, { id, testId, by }) {
+    const p = mustFindProject(s, id);
+    const from = p.tests.findIndex((t) => t.id === testId);
+    const to = from + by;
+    if (from < 0 || !p.tests[to]) return;
+    p.tests.splice(to, 0, ...p.tests.splice(from, 1));
+  },
+
+  // Off the project only; its folders and files stay.
+  'project/remove-test'(s, { id, testId }) {
+    const p = mustFindProject(s, id);
+    p.tests = p.tests.filter((t) => t.id !== testId);
+  },
+
+  // Its card on Faturalar: the one it has, one already there with its code, or
+  // a new one. Rows (project-facts.js) are added; those there stay as they are.
+  'project/invoice'(s, { id, rows = [] }) {
+    const p = mustFindProject(s, id);
+    const { code, title, ref } = titleFacts(p.name);
+    const customer = projectCustomer(p, knownCustomers(s));
+    let inv = s.invoices.find((i) => i.id === p.invoiceId) ?? (code ? findInvoiceMatch(s, { code }) : null);
+    const created = !inv;
+    if (created) {
+      // Without a day the card would belong to no year.
+      const year = rows.some((r) => r.start) ? null : projectYear(p);
+      inv = normalizeInvoice({ id: uid('f'), no: Math.max(0, ...s.invoices.map((i) => i.no)) + 1, code, title, ref, customer, year, rows: [], createdAt: Date.now() });
+      s.invoices.push(inv);
+    } else if (!inv.customer) inv.customer = customer;
+    let added = 0;
+    for (const r of rows) {
+      if (inv.rows.some((x) => foldName(x.test) === foldName(r.test) && foldName(x.device) === foldName(r.device))) continue;
+      inv.rows.push(normalizeRow({ ...r, id: uid('r') }));
+      added++;
+    }
+    if (added) inv.updatedAt = Date.now();
+    p.invoiceId = inv.id;
+    return { invoiceId: inv.id, created, added };
+  },
+
+  // ---------------------------------------------------------------- instruments
+
+  'instrument/save'(s, { id = null, patch = {} }) {
+    const i = s.instruments.findIndex((x) => x.id === id);
+    if (id && i < 0) throw new Error('Cihaz bulunamadı');
+    const next = normalizeInstrument({ ...s.instruments[i], ...patch, id: id ?? uid('i') });
+    if (!next) throw new Error('Cihaz adı boş olamaz');
+    if (id) s.instruments[i] = next;
+    else s.instruments.push(next);
+    return next.id;
+  },
+
+  'instrument/remove'(s, { id }) {
+    s.instruments = s.instruments.filter((x) => x.id !== id);
+    for (const p of s.projects) p.instruments = p.instruments.filter((x) => x !== id);
+  },
+
+  // From a list: new ones are added; of one already here the calibration date
+  // and brand are updated, and names and notes only where empty.
+  'instrument/import'(s, { items = [] }) {
+    const result = { added: 0, updated: 0, same: 0 };
+    for (const raw of items) {
+      const item = normalizeInstrument({ ...raw, id: uid('i') });
+      if (!item) continue;
+      const old = s.instruments.find((x) => sameInstrument(x, item));
+      if (!old) {
+        s.instruments.push(item);
+        result.added++;
+        continue;
+      }
+      const before = JSON.stringify(old);
+      old.cal = item.cal;
+      old.brand = item.brand || old.brand;
+      for (const k of ['name', 'nameEn', 'note']) old[k] ||= item[k];
+      result[JSON.stringify(old) === before ? 'same' : 'updated']++;
+    }
+    return result;
+  },
+
+  // Off the list only; the folder and its files stay where they are.
+  'project/remove'(s, { id }) {
+    s.projects = s.projects.filter((p) => p.id !== id);
   },
 
   // ---------------------------------------------------------------- invoices

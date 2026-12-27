@@ -1,10 +1,13 @@
 // Main window: rail, sidebar (views, lists, stages, tags), the report list
-// with its stats, the detail pane, and the Faturalar screen.
+// with its stats, the detail pane, and the Faturalar, Projeler and Cihazlar screens.
 
 import { api } from './api.js';
 import { dayIcon, icon } from './icons.js';
 import { TaskTree } from './tree.js';
 import { createInvoicesView } from './invoices-view.js';
+import { PROJECT_FILTERS, createProjectsView } from './projects-view.js';
+import { createInstrumentsView } from './instruments-view.js';
+import { mountTemplates } from './templates-panel.js';
 import { changelogUnseen, openChangelog } from './changelog-view.js';
 import { PALETTES } from '../../shared/themes.js';
 import { calendarAnchor, closeCalendar } from './calendar.js';
@@ -15,6 +18,7 @@ import { INBOX_ID, MAX_DEPTH, ancestors, buildIndex, counts, depthOf, findTag, g
 import { fold } from '../../shared/search.js';
 import { openStagesDialog, renderStagesDialog } from './stages-dialog.js';
 import { openFeedback } from './feedback.js';
+import { TEMPLATES_FOLDER, projectYear } from '../../shared/projects.js';
 import { CHANGELOG } from '../../shared/changelog.js';
 import { buildCompletedRows, buildDueRows, buildListRows, buildSearchRows, buildStageRows, buildTagRows, buildTrashRows } from '../../shared/tree-rows.js';
 import { dateRangeLabel, formatEuro, formatEuroShort, shiftLabel, sortedRows, totalAmount } from '../../shared/invoices.js';
@@ -32,6 +36,8 @@ const els = {
   empty: $('#list-empty'),
   detail: $('#detail'),
   invoices: $('#invoices'),
+  projects: $('#projects'),
+  instruments: $('#instruments'),
   hdDate: $('#hd-date'),
   hdTitle: $('#hd-title'),
   hdTools: $('#hd-tools'),
@@ -58,6 +64,25 @@ const afterState = [];
 document.body.classList.add(`os-${api.platform}`);
 
 const invoices = createInvoicesView(els.invoices, { onToggleSidebar: () => toggleSidebar() });
+const projects = createProjectsView(els.projects, {
+  onToggleSidebar: () => toggleSidebar(),
+  onSettings: () => openSettings('templates'),
+  onInstruments: () => go({ type: 'instruments' }),
+  onFilter: () => renderSidebar(),
+  onInvoice: (id) =>
+    whenReady(() => state.invoices.some((i) => i.id === id), () => {
+      go({ type: 'invoices' });
+      invoices.showInvoice(id);
+    }),
+  onOpen: (id) => whenReady(() => !id || state.projects.some((p) => p.id === id), () => go({ type: 'projects', id })),
+});
+const instruments = createInstrumentsView(els.instruments, { onToggleSidebar: () => toggleSidebar() });
+// Screens of their own, in place of the task list and its panel.
+const FULL = ['invoices', 'projects', 'instruments'];
+const fullScreen = () => FULL.includes(view.type);
+// Projeler and Cihazlar share the sidebar with the projects in it.
+const inProjects = () => view.type === 'projects' || view.type === 'instruments';
+const homeView = () => ({ type: 'list', id: (state.lists.find((l) => !l.system) ?? state.lists[0]).id });
 
 const tree = new TaskTree(els.tree, {
   scroller: els.body,
@@ -92,7 +117,7 @@ function validView(v) {
   if (v.type === 'list') return !!getList(state, v.id);
   if (v.type === 'tag') return state.tags.some((g) => g.name === v.id);
   if (v.type === 'stage') return state.stages.some((st) => st.id === v.id);
-  return ['today', 'next7', 'completed', 'trash', 'search', 'invoices'].includes(v.type);
+  return ['today', 'next7', 'completed', 'trash', 'search', ...FULL].includes(v.type);
 }
 
 function setState(next) {
@@ -163,9 +188,14 @@ async function reveal(id) {
 function render() {
   renderRail();
   renderSidebar();
-  const invoicesMode = view.type === 'invoices';
-  els.layout.classList.toggle('mode-invoices', invoicesMode);
-  if (invoicesMode) return invoices.render(state);
+  els.layout.classList.toggle('mode-full', fullScreen());
+  els.layout.classList.toggle('mode-invoices', view.type === 'invoices');
+  els.layout.classList.toggle('mode-projects', view.type === 'projects');
+  els.layout.classList.toggle('mode-instruments', view.type === 'instruments');
+  if (view.type === 'projects') return projects.render(state, view.id);
+  projects.hide();
+  if (view.type === 'instruments') return instruments.render(state);
+  if (view.type === 'invoices') return invoices.render(state);
   renderHeader();
   renderStats();
   renderBody();
@@ -175,7 +205,7 @@ function render() {
 function renderRail() {
   for (const b of els.rail.querySelectorAll('[data-rail]')) {
     const k = b.dataset.rail;
-    b.classList.toggle('active', (k === 'search' && view.type === 'search') || (k === 'tasks' && view.type !== 'search' && view.type !== 'invoices') || (k === 'invoices' && view.type === 'invoices'));
+    b.classList.toggle('active', (k === 'search' && view.type === 'search') || (k === 'tasks' && view.type !== 'search' && !fullScreen()) || (FULL.includes(k) && k === view.type));
   }
   // The widget button is a switch, not a place: lit while the widget is shown.
   els.rail.querySelector('[data-rail="widget"]').classList.toggle('on', state.settings.widget.visible);
@@ -202,7 +232,32 @@ function navItem(type, id, lead, label, count, { attrs = '', fill = null } = {})
     <span class="nav-icon">${lead}</span><span class="nav-label">${esc(label)}</span><span class="nav-count">${count || ''}</span></button>`;
 }
 
+// On these screens the sidebar holds the projects only: the states to choose
+// from, and the projects in the chosen one. They are of the year and customer
+// chosen on the screen; with all years, each year has its own heading.
+function renderProjectSidebar() {
+  const scroll = els.sidebar.querySelector('.side-scroll')?.scrollTop ?? 0;
+  const chosen = PROJECT_FILTERS.find((f) => f.id === projects.filter());
+  const items = (list) =>
+    `${list.map((p) => navItem('projects', p.id, p.notes ? `<span class="prj-nav-note">${icon('notes')}</span>` : icon('folder'), p.name, 0, { attrs: `title="${esc(p.notes ? `${p.name}\n\nAçıklama: ${p.notes}` : p.name)}"` })).join('')}`;
+  const year = projects.year();
+  const all = state.projects.filter(projects.matches);
+  const list = all.filter(chosen.test).sort((a, b) => b.createdAt - a.createdAt);
+  const years = [...new Set(list.map(projectYear))].sort((a, b) => b - a);
+  els.sidebar.innerHTML = `
+    <div class="side-top"></div>
+    <div class="side-scroll">
+      <div class="side-head"><span>Projeler${year ? ` ${year}` : ''}</span><button type="button" class="icon-btn small" data-side="add-project" title="Yeni proje (Ctrl+N)">${icon('plus', 15)}</button></div>
+      <div role="radiogroup" aria-label="Gösterilecek projeler">${PROJECT_FILTERS.map((f) => `<button type="button" class="nav-item${f === chosen ? ' picked' : ''}" role="radio" aria-checked="${f === chosen}" data-side="project-filter" data-status="${f.id}">
+        <span class="nav-icon">${icon(f.icon)}</span><span class="nav-label">${f.label}</span><span class="nav-count">${all.filter(f.test).length}</span></button>`).join('')}</div>
+      <div class="side-sep"></div>
+      ${years.map((y) => `${year ? '' : `<div class="side-head"><span>${y}</span></div>`}${items(list.filter((p) => projectYear(p) === y))}`).join('') || '<p class="side-empty">Burada proje yok.</p>'}
+    </div>`;
+  els.sidebar.querySelector('.side-scroll').scrollTop = scroll;
+}
+
 function renderSidebar() {
+  if (inProjects()) return renderProjectSidebar();
   const c = counts(state);
   const inbox = getList(state, INBOX_ID);
   const lists = state.lists.filter((l) => !l.system);
@@ -699,6 +754,12 @@ function listMenuItems(list) {
 els.sidebar.addEventListener('click', (e) => {
   if (e.target.closest('[data-side="add-list"]')) return addList();
   if (e.target.closest('[data-side="edit-stages"]')) return openStagesDialog(state);
+  if (e.target.closest('[data-side="add-project"]')) return projects.newProject();
+  const status = e.target.closest('[data-side="project-filter"]')?.dataset.status;
+  if (status) {
+    projects.setFilter(status);
+    return go({ type: 'projects', id: null });
+  }
   const item = e.target.closest('[data-view]');
   if (!item) return;
   go({ type: item.dataset.view, id: item.dataset.id ?? null });
@@ -820,7 +881,7 @@ function flash(el, cls = 'pulse') {
 }
 
 function focusSearch() {
-  if (view.type === 'invoices') go(searchReturn ?? { type: 'list', id: (state.lists.find((l) => !l.system) ?? state.lists[0]).id });
+  if (fullScreen()) go(searchReturn ?? homeView());
   els.search.focus();
   els.search.select();
   flash(els.search.closest('.search-box'));
@@ -870,8 +931,12 @@ els.rail.addEventListener('click', (e) => {
   if (!b) return;
   switch (b.dataset.rail) {
     case 'tasks':
-      if (view.type === 'search' || view.type === 'invoices') go({ type: 'list', id: (state.lists.find((l) => !l.system) ?? state.lists[0]).id });
+      if (view.type === 'search' || fullScreen()) go(homeView());
       return;
+    case 'projects':
+      return go({ type: 'projects', id: null });
+    case 'instruments':
+      return go({ type: 'instruments' });
     case 'invoices':
       return go({ type: 'invoices' });
     case 'search':
@@ -1040,7 +1105,8 @@ function onNavigate(target) {
 
 const platformName = () => (api.platform === 'win32' ? 'Windows' : api.platform === 'darwin' ? 'macOS' : api.platform);
 
-async function openSettings() {
+// section: 'templates' opens it at the report templates.
+async function openSettings(section = null) {
   const info = await api.appInfo();
   const s = state.settings;
   const w = s.widget;
@@ -1068,6 +1134,22 @@ async function openSettings() {
       <h3>Uygulama</h3>
       <label class="check-row"><input type="checkbox" data-set="closeToTray" ${checked(s.closeToTray)}><span>Pencere kapatılınca sistem tepsisinde çalışmaya devam et</span></label>
       <label class="check-row"><input type="checkbox" data-set="startWithWindows" ${checked(s.startWithWindows)}><span>Windows açılışında başlat (yalnızca widget açılır)</span></label>
+    </section>
+    <section>
+      <h3>Projeler</h3>
+      <span class="field-label">Yeni projelerin yeri</span>
+      <div class="prj-dir"><span id="set-projects-dir">${esc(s.projectsDir || 'Henüz seçilmedi')}</span><button type="button" class="btn small" data-data="projects-dir">${icon('folder', 14)}Klasör seç</button></div>
+      <span class="field-label spaced">Rapor şablonları</span>
+      <div class="prj-dir"><span id="set-templates-dir">${esc(s.templatesDir || (s.projectsDir ? `${s.projectsDir}\\${TEMPLATES_FOLDER}` : 'Henüz seçilmedi'))}</span><button type="button" class="btn small" data-data="templates-dir">${icon('folder', 14)}Klasör seç</button></div>
+      <span class="field-label spaced">Sunucu klasörü</span>
+      <div class="prj-dir"><span id="set-server-dir">${esc(s.serverDir || 'Henüz seçilmedi')}</span><button type="button" class="btn small" data-data="server-dir">${icon('folder', 14)}Klasör seç</button></div>
+      <span class="field-label spaced">M-Files klasörü</span>
+      <div class="prj-dir"><span id="set-mfiles-dir">${esc(s.mfilesDir || 'Henüz seçilmedi')}</span><button type="button" class="btn small" data-data="mfiles-dir">${icon('folder', 14)}Klasör seç</button></div>
+    </section>
+    <section id="set-templates">
+      <h3>Rapor şablonları</h3>
+      <p class="hint">Her rapor türünün Word şablonunu (.docx) ve hazır örnek raporlarını buraya yükle. Bütün projelerde ortaktır; projede rapor türüne tıklayınca taslak bu şablonla hazırlanır.</p>
+      <div class="tpl-mount"></div>
     </section>
     <section>
       <h3>FastShot</h3>
@@ -1134,11 +1216,24 @@ async function openSettings() {
           if (r.ok) toast('Yedek geri yüklendi.');
           else if (!r.canceled) toast(r.error, { error: true });
         } else if (data === 'folder') api.openDataDir();
+        else if (data.endsWith('-dir')) {
+          const key = `${data.slice(0, -4)}Dir`;
+          const dir = await api.projects?.pickDir(state.settings[key]);
+          // The templates stay where they are when the projects move on to a new folder.
+          const { projectsDir, templatesDir } = state.settings;
+          const keep = key === 'projectsDir' && projectsDir && !templatesDir ? { templatesDir: `${projectsDir}\\${TEMPLATES_FOLDER}` } : {};
+          if (dir && (await A.run({ type: 'settings/update', patch: { ...keep, [key]: dir } }))) {
+            box.querySelector(`#set-${data}`).textContent = dir;
+            mountTemplates(box.querySelector('.tpl-mount'));
+          }
+        }
         else if (data === 'update') {
           close(null);
           openUpdateDialog();
         }
       });
+      mountTemplates(box.querySelector('.tpl-mount'));
+      if (section) box.querySelector(`#set-${section}`).scrollIntoView({ block: 'start' });
       box.addEventListener('change', (e) => {
         const el = e.target;
         if (el.dataset.set) A.run({ type: 'settings/update', patch: { [el.dataset.set]: el.checked } });
@@ -1154,10 +1249,14 @@ async function openSettings() {
 
 // ---------------------------------------------------------------- Excel drop
 
-// Dropping an Excel file anywhere on the window opens Faturalar and imports it.
+// Dropping an Excel file anywhere on the window opens Faturalar and imports it;
+// on the Projeler screen dropped files go into the open project instead.
 const dropHint = document.createElement('div');
 dropHint.className = 'file-drop';
-dropHint.innerHTML = `<div class="file-drop-box">${icon('download', 22)}<b>Excel dosyasını bırak</b><span>Projeler Faturalar’a eklenir; aynı proje kodu varsa güncellenir.</span></div>`;
+const excelDrop = { title: 'Excel dosyasını bırak', text: 'Projeler Faturalar’a eklenir; aynı proje kodu varsa güncellenir.' };
+function setDropHint({ title, text }) {
+  dropHint.innerHTML = `<div class="file-drop-box">${icon('download', 22)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
+}
 document.body.append(dropHint);
 
 const draggingFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files');
@@ -1168,24 +1267,32 @@ const endFileDrag = () => {
 };
 addEventListener('dragenter', (e) => {
   if (!draggingFiles(e)) return;
-  fileDepth++;
-  document.body.classList.add('file-over');
+  // null: the screen shows by itself where files can be dropped.
+  const hint = view.type === 'projects' ? projects.dropLabel() : view.type === 'instruments' ? instruments.dropLabel : excelDrop;
+  if (!fileDepth++ && hint) setDropHint(hint);
+  if (hint) document.body.classList.add('file-over');
 });
 addEventListener('dragleave', (e) => {
-  if (draggingFiles(e) && --fileDepth <= 0) endFileDrag();
+  if (draggingFiles(e) && --fileDepth <= 0) {
+    endFileDrag();
+    projects.dragOver(null);
+  }
 });
 addEventListener('dragover', (e) => {
   if (!draggingFiles(e)) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
+  if (view.type === 'projects') projects.dragOver(e.target);
 });
 addEventListener('drop', (e) => {
   if (!draggingFiles(e)) return;
   e.preventDefault();
   endFileDrag();
   const files = [...e.dataTransfer.files];
+  if (view.type === 'projects') return projects.dropFiles(files, e.target);
   const file = files.find((f) => /\.xls[xm]$/i.test(f.name)) ?? files[0];
   if (!file) return;
+  if (view.type === 'instruments') return instruments.importFile(file);
   if (view.type !== 'invoices') go({ type: 'invoices' });
   invoices.importFile(file);
 });
@@ -1375,6 +1482,16 @@ const typing = (el) => el?.matches?.('input, textarea, select, [contenteditable=
 
 addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
+  if (inProjects()) {
+    if (document.querySelector('.modal-back, .menu')) return;
+    const screen = view.type === 'projects' ? projects : instruments;
+    if (mod && (e.key === 'f' || e.key === 'n')) {
+      e.preventDefault();
+      if (e.key === 'f') screen.focusFilter();
+      else screen.addNew();
+    } else if (e.key === 'Escape' && !typing(e.target)) screen.back?.();
+    return;
+  }
   if (view.type === 'invoices') {
     if (mod && (e.key === 'f' || e.key === 'n')) {
       e.preventDefault();

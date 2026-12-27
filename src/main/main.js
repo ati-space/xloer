@@ -7,6 +7,7 @@ import { app, BrowserWindow, ClipboardItem, Menu, Notification, Tray, clipboard,
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { dispatch, normalizeState, todayStr } from '../shared/store.js';
 import { seedState } from '../shared/seed.js';
@@ -14,6 +15,17 @@ import { paletteOf } from '../shared/themes.js';
 import { parseTasksCsv } from '../shared/tasks-csv.js';
 import { createStorage } from './storage.js';
 import { createFastShot } from './fastshot.js';
+import { addFiles, addForms, addTemplates, createProjectFolder, createTestFolders, makeTemplateDir, newestTemplate, readTexts, scanProject, scanTemplates, sectionDir, sectionFile, templateFile, writeForm, writeNew } from './projects.js';
+import { buildReport, reportFileName } from './report.js';
+import { loadPicture, photoDay } from './pictures.js';
+import { placeThere, sendFolder } from './transfer.js';
+import { wordToPdf } from './word.js';
+import { createPhone } from './phone.js';
+import { makePdf } from '../shared/pdf.js';
+import { knownCustomers, reportInfo } from '../shared/project-facts.js';
+import { readWorkbook } from '../shared/xlsx.js';
+import { parseInstrumentWorkbook } from '../shared/instruments.js';
+import { INSTRUMENTS_FILE, REPORT_KINDS, TEMPLATES_FOLDER, TEST_GROUPS, formOf, groupOf, projectYear, sectionOf } from '../shared/projects.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -25,6 +37,7 @@ const autostarted = process.argv.includes('--autostart');
 const selfTest = process.env.XLOER_SELF_TEST;
 
 
+const startedAt = Date.now();
 let state;
 let storage;
 let rev = 0;
@@ -33,6 +46,9 @@ let widgetWin = null;
 let tray = null;
 let updater = null;
 let fastshot = null;
+let phone = null;
+// The form the computer wants photographed right now: { id, form, at }.
+let phoneFocus = null;
 let quitting = false;
 // What the main window should show once it has loaded: {type:'task', id} or {type:'update'}.
 let pendingNav = null;
@@ -43,8 +59,21 @@ else if (selfTest) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(),
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => showMain());
+  app.on('second-instance', () => {
+    // Closing the window leaves Xloer in the tray. Opened again after its own
+    // files changed (run from its folder only), it starts anew with them.
+    if (!app.isPackaged && !selfTest && changedSince(startedAt)) {
+      app.relaunch();
+      return app.quit();
+    }
+    showMain();
+  });
   app.whenReady().then(start);
+}
+
+function changedSince(at) {
+  const src = path.join(here, '..');
+  return fs.readdirSync(src, { recursive: true }).some((f) => fs.statSync(path.join(src, f)).mtimeMs > at);
 }
 
 // The main window comes first and shows at once (in its theme's colour);
@@ -61,6 +90,7 @@ function start() {
   }
   if (!state.settings.devicesNamesFixed) repairDeviceNames();
   registerIpc();
+  loadInstrumentList();
   nativeTheme.themeSource = state.settings.theme;
   nativeTheme.on('updated', updateThemeColors);
   if (autostarted) return startRest();
@@ -85,6 +115,7 @@ async function startRest() {
   // Not in the self-test: the checked installers run without anyone dragging files.
   if (!selfTest) fastshot = createFastShot({ onState: () => updateTrayMenu() });
   applySettings(null);
+  if (!selfTest) phone.resume().catch(() => {});
   // electron-updater and its dependencies load only now.
   const { createUpdater } = await import('./updater.js');
   updater = createUpdater({
@@ -196,6 +227,25 @@ function apply(action) {
   sendAll('state:changed', { state, rev });
   if (JSON.stringify(state.settings) !== before) applySettings(JSON.parse(before));
   return result;
+}
+
+const templatesRoot = () => state.settings.templatesDir || (state.settings.projectsDir && path.join(state.settings.projectsDir, TEMPLATES_FOLDER));
+
+// The device list kept with the report templates fills an empty Cihazlar.
+async function loadInstrumentList() {
+  if (state.instruments.length || !templatesRoot()) return;
+  let bytes;
+  try {
+    bytes = await fs.promises.readFile(path.join(templatesRoot(), INSTRUMENTS_FILE));
+  } catch {
+    return; // no list there
+  }
+  try {
+    const items = parseInstrumentWorkbook(await readWorkbook(new Uint8Array(bytes), async (d) => zlib.inflateRawSync(d)));
+    if (items.length && !state.instruments.length) apply({ type: 'instrument/import', items });
+  } catch (err) {
+    console.error('Cihaz listesi okunamadı:', err);
+  }
 }
 
 function sendAll(channel, payload) {
@@ -607,6 +657,8 @@ function registerIpc() {
 
   ipcMain.handle('data:open-dir', () => shell.openPath(app.getPath('userData')));
 
+  registerProjectIpc();
+
   // Rich copy: Outlook and Word take the HTML table, other apps the text.
   ipcMain.handle('clipboard:write', async (_e, { text, html }) => {
     await clipboard.write([new ClipboardItem({ 'text/plain': String(text ?? ''), 'text/html': String(html ?? '') })]);
@@ -654,5 +706,253 @@ function registerIpc() {
     } catch (err) {
       return { ok: false, error: `Yedek okunamadı: ${err.message}` };
     }
+  });
+}
+
+// shell.openPath reports a failure as text.
+async function openPath(target) {
+  const error = await shell.openPath(target);
+  if (error) throw new Error(`Açılamadı: ${error}`);
+}
+
+// Projects: the folders on disk (projects.js) behind the Projeler screen.
+function registerProjectIpc() {
+  // Replies { ok, … } or { ok: false, error }, as 'dispatch' does.
+  const handle = (channel, fn) =>
+    ipcMain.handle(channel, async (e, arg) => {
+      try {
+        return { ok: true, ...(await fn(arg, BrowserWindow.fromWebContents(e.sender))) };
+      } catch (err) {
+        return { ok: false, error: err.message };
+      }
+    });
+  const mustProject = (id) => {
+    const p = state.projects.find((x) => x.id === id);
+    if (!p) throw new Error('Proje bulunamadı');
+    return p;
+  };
+
+  ipcMain.handle('project:pick-dir', async (e, current) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+      title: 'Klasör seç',
+      defaultPath: current || app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return canceled ? null : (filePaths[0] ?? null);
+  });
+
+  handle('project:create', async ({ name, root, customer }) => {
+    const { folder } = await createProjectFolder(root, name);
+    return { id: apply({ type: 'project/create', name, customer, folder }), folder };
+  });
+
+  const mustTest = (p, testId) => {
+    const t = testId ? p.tests.find((x) => x.id === testId) : null;
+    if (testId && !t) throw new Error('Test bulunamadı');
+    return t;
+  };
+
+  handle('project:scan', (id) => {
+    const p = mustProject(id);
+    return scanProject(p.folder, p.tests);
+  });
+
+  handle('project:add-test', async ({ id, test }) => {
+    const p = mustProject(id);
+    const folder = await createTestFolders(p.folder, test.name, p.tests);
+    return { testId: apply({ type: 'project/add-test', id, test: { ...test, folder } }), folder };
+  });
+
+  handle('project:add-files', ({ id, section, files, testId, group }) => {
+    const p = mustProject(id);
+    return addFiles(p.folder, section, files, mustTest(p, testId), group);
+  });
+
+  handle('project:pick-files', async ({ id, section, testId, group }, win) => {
+    const p = mustProject(id);
+    const images = { name: 'Fotoğraflar', extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'tif', 'tiff', 'webp', 'heic'] };
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: `${groupOf(group)?.label ?? sectionOf(section)?.label ?? 'Proje'}: eklenecek dosyaları seç`,
+      ...(section === 'foto' && { filters: [images, { name: 'Tüm dosyalar', extensions: ['*'] }] }),
+      properties: ['openFile', 'multiSelections'],
+    });
+    return canceled ? { added: [], failed: [] } : addFiles(p.folder, section, filePaths, mustTest(p, testId), group);
+  });
+
+  // A file, a section's folder, or the project's folder.
+  handle('project:open', async ({ id, section, name, testId, group }) => {
+    const p = mustProject(id);
+    const t = mustTest(p, testId);
+    await openPath(name ? sectionFile(p.folder, section, name, t, group) : section ? sectionDir(p.folder, section, t, group) : p.folder);
+  });
+
+  // A small picture of a photo, as a data: URL; null when Windows has none.
+  handle('project:thumb', async ({ id, section, name, testId, group }) => {
+    const p = mustProject(id);
+    const file = sectionFile(p.folder, section, name, mustTest(p, testId), group);
+    const image = await nativeImage.createThumbnailFromPath(file, { width: 320, height: 240 }).catch(() => null);
+    return { url: image && !image.isEmpty() ? `data:image/jpeg;base64,${image.toJPEG(80).toString('base64')}` : null };
+  });
+
+  // First and last day in the test photos: { all, tests: { <id>: [first, last] } }.
+  const testDays = async (p) => {
+    const scan = await scanProject(p.folder, p.tests);
+    const out = { all: null, tests: {} };
+    const span = (days) => (days.length ? [days.reduce((a, b) => (a < b ? a : b)), days.reduce((a, b) => (a > b ? a : b))] : null);
+    const picture = (f) => /\.(jpe?g|png|heic|webp|bmp|tiff?)$/i.test(f.name);
+    const read = (files, at) => Promise.all(files.filter((f) => !f.dir && picture(f)).map((f) => photoDay(at(f)).catch(() => null))).then((l) => l.filter(Boolean));
+    const all = await read(scan.sections.foto, (f) => sectionFile(p.folder, 'foto', f.name));
+    for (const t of p.tests) {
+      const days = [];
+      for (const g of TEST_GROUPS.filter((x) => x.section === 'foto')) days.push(...(await read(scan.tests[t.id][g.key], (f) => sectionFile(p.folder, 'foto', f.name, t, g.key))));
+      out.tests[t.id] = span(days);
+      all.push(...days);
+    }
+    out.all = span(all);
+    return out;
+  };
+  const customers = () => knownCustomers(state);
+  handle('project:days', async (id) => ({ days: await testDays(mustProject(id)) }));
+
+  // The phone's page: which projects there are, and the forms it sends.
+  phone = createPhone({
+    file: path.join(app.getPath('userData'), 'telefon.json'),
+    src: path.join(here, '..'),
+    host: process.env.XLOER_PHONE_HOST || null,
+    look: async (open) => {
+      const p = state.projects.find((x) => x.id === open);
+      const files = p ? (await scanProject(p.folder)).sections.form : [];
+      return {
+        theme: state.settings.theme,
+        palette: state.settings.palette,
+        focus: phoneFocus,
+        projects: state.projects
+          .filter((x) => x.status !== 'cancelled')
+          .map((x) => ({ id: x.id, name: x.name, year: projectYear(x), at: x.createdAt }))
+          .sort((a, b) => b.year - a.year || b.at - a.at),
+        forms: p ? { id: p.id, has: [...new Set(files.map((f) => formOf(f.name)?.key).filter(Boolean))] } : null,
+      };
+    },
+    save: async (id, form, pages) => {
+      const name = await writeForm(mustProject(id).folder, form, makePdf(pages));
+      sendAll('phone:saved', { id, form, name });
+      return name;
+    },
+  });
+  const phoneState = () => ({ on: phone.on(), links: phone.links() });
+  handle('phone:focus', (at) => {
+    phoneFocus = at ? { id: mustProject(at.id).id, form: at.form, at: Date.now() } : null;
+    return phoneState();
+  });
+  handle('phone:start', async () => {
+    await phone.start();
+    return phoneState();
+  });
+  handle('phone:stop', async () => {
+    await phone.stop();
+    return phoneState();
+  });
+
+  // Scanned pages (JPEG) of a form, into one PDF.
+  handle('project:scan-form', async ({ id, form, pages }) => ({ name: await writeForm(mustProject(id).folder, form, makePdf(pages)) }));
+  handle('project:add-forms', ({ id, form, files }) => addForms(mustProject(id).folder, form, files));
+  // Pictures the window cannot read itself (HEIC, TIFF).
+  handle('project:decode', async (file) => {
+    const pic = await loadPicture(file);
+    if (!pic) throw new Error('Resim açılamadı');
+    return { url: `data:image/${pic.ext};base64,${pic.data.toString('base64')}` };
+  });
+
+  // The report as last saved in Word, to a PDF of the same name beside it.
+  handle('project:pdf', async ({ id, name }) => {
+    const p = mustProject(id);
+    if (!/\.docx?$/i.test(name)) throw new Error('Yalnız Word dosyası PDF’e çevrilir');
+    const pdf = name.replace(/\.docx?$/i, '.pdf');
+    await wordToPdf(sectionFile(p.folder, 'rapor', name), sectionFile(p.folder, 'rapor', pdf));
+    return { name: pdf };
+  });
+
+  // Copies the project to the server and M-Files, whichever are chosen.
+  const sentFile = () => path.join(app.getPath('userData'), 'aktarim.json');
+  let sending = false;
+  handle('project:send', async (id) => {
+    const p = mustProject(id);
+    const places = [['Sunucu', state.settings.serverDir], ['M-Files', state.settings.mfilesDir]].filter(([, dir]) => dir);
+    if (!places.length) throw new Error('Önce Ayarlar › Projeler’den sunucu klasörünü seç');
+    if (sending) throw new Error('Bir aktarma sürüyor; bitmesini bekle');
+    if (!(await scanProject(p.folder)).exists) throw new Error('Proje klasörü bulunamadı');
+    sending = true;
+    try {
+      let sent = {};
+      try {
+        sent = JSON.parse(await fs.promises.readFile(sentFile(), 'utf8'));
+      } catch {}
+      const results = [];
+      for (const [label, dir] of places) {
+        try {
+          const to = await placeThere(dir, p);
+          sent[to] ??= {};
+          results.push({ label, folder: to, ...(await sendFolder(p.folder, to, sent[to])) });
+        } catch (err) {
+          results.push({ label, error: err.message });
+        }
+      }
+      await fs.promises.writeFile(sentFile(), JSON.stringify(sent));
+      return { results };
+    } finally {
+      sending = false;
+    }
+  });
+
+  // Fills in the kind's Word template: a draft, in the project's RAPOR folder.
+  handle('project:report', async (id) => {
+    const p = mustProject(id);
+    const kind = REPORT_KINDS.find((k) => k.id === p.report);
+    if (!kind) throw new Error('Önce bir rapor türü seç');
+    const template = await newestTemplate(templatesRoot(), kind.id);
+    if (!template) throw new Error(`“${kind.label}” için Word şablonu (.docx) yok. Ayarlar › Rapor şablonları’ndan yükle.`);
+    const scan = await scanProject(p.folder, p.tests);
+    if (!scan.exists) throw new Error('Proje klasörü bulunamadı');
+    const { bytes, gaps, warnings } = await buildReport({
+      template: await fs.promises.readFile(template),
+      project: { ...p, info: reportInfo(p, (await testDays(p)).all, customers()) },
+      instruments: p.instruments.map((x) => state.instruments.find((i) => i.id === x)).filter(Boolean),
+      files: scan.tests,
+      pathOf: (test, group, name) => sectionFile(p.folder, groupOf(group).section, name, test, group),
+      loadPicture,
+      disclaimer: (await readTexts(templatesRoot())).disclaimer,
+    });
+    const dir = sectionDir(p.folder, 'rapor');
+    await fs.promises.mkdir(dir, { recursive: true });
+    return { name: await writeNew(dir, reportFileName(p, kind), bytes), gaps, warnings };
+  });
+
+  // Next to the projects unless chosen in Ayarlar. Kept in the settings from
+  // the first use, so a new projects folder does not leave the templates behind.
+  const keepTemplatesRoot = (root) => {
+    if (state.settings.templatesDir !== root) apply({ type: 'settings/update', patch: { templatesDir: root } });
+  };
+
+  handle('template:scan', async () => ({ kinds: await scanTemplates(templatesRoot()), texts: (await readTexts(templatesRoot())).tests }));
+
+  handle('template:pick-files', async ({ kind, part }, win) => {
+    const root = templatesRoot();
+    await makeTemplateDir(root, kind, part);
+    keepTemplatesRoot(root);
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: part === 'sablon' ? 'Rapor şablonunu seç' : 'Örnek raporları seç',
+      filters: [{ name: 'Word ve PDF', extensions: ['docx', 'dotx', 'doc', 'pdf'] }, { name: 'Tüm dosyalar', extensions: ['*'] }],
+      properties: ['openFile', 'multiSelections'],
+    });
+    return canceled ? { added: [], failed: [] } : addTemplates(root, kind, part, filePaths);
+  });
+
+  // A file, or the folder of that part.
+  handle('template:open', async ({ kind, part, name }) => {
+    const root = templatesRoot();
+    if (name) return openPath(templateFile(root, kind, part, name));
+    const dir = await makeTemplateDir(root, kind, part);
+    keepTemplatesRoot(root);
+    await openPath(dir);
   });
 }

@@ -1,0 +1,107 @@
+/* The page on the phone (phone.html). */
+
+html,
+body.phone {
+  height: auto;
+  min-height: 100%;
+  overflow: auto;
+}
+body.phone {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  -webkit-tap-highlight-color: transparent;
+}
+#phone {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+#phone h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 22px;
+  line-height: 1.25;
+}
+#phone h2 {
+  margin: 8px 0 0;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 500;
+}
+#phone .input {
+  width: 100%;
+  min-height: 46px;
+  /* Smaller, and iOS zooms in when it is tapped. */
+  font-size: 16px;
+}
+.ph-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+}
+.ph-row b {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.ph-row svg {
+  flex: none;
+  color: var(--text-3);
+}
+.ph-row.has svg:first-child {
+  color: var(--accent);
+}
+.ph-row small {
+  flex: none;
+  color: var(--text-3);
+}
+.ph-back {
+  justify-self: start;
+  min-height: 44px;
+}
+.ph-back svg {
+  transform: rotate(180deg);
+}
+.phone .modal-back {
+  padding: 0;
+}
+.phone .modal.scan-modal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  max-height: none;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.phone .scan-modal .modal-body {
+  flex: 1;
+}
+.phone .modal .btn {
+  min-height: 46px;
+}
+.phone .modal-foot .primary {
+  flex: 1;
+  justify-content: center;
+  text-align: center;
+}
+.phone .scan-bar .flex {
+  display: none;
+}
+.phone .scan-bar .btn {
+  flex: 1 1 40%;
+  justify-content: center;
+}
+.phone .scan-photo i {
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  opacity: 0.85;
+}
