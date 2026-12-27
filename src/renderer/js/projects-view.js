@@ -18,10 +18,12 @@ import { isImageFile, scanDialog } from './scan-dialog.js';
 import { phoneDialog } from './phone-dialog.js';
 import { calChip, instrumentText, sortedInstruments } from './instruments-view.js';
 
-// Which projects to show; chosen on the screen or in the sidebar.
-export const PROJECT_FILTERS = [{ id: 'all', label: 'Tümü', icon: 'list', test: () => true }, ...PROJECT_STATUSES.map((s) => ({ id: s.id, label: s.group, icon: s.icon, test: (p) => p.status === s.id }))];
+// Which projects to show, and how.
+const PROJECT_FILTERS = [{ id: 'all', label: 'Tümü', test: () => true }, ...PROJECT_STATUSES.map((s) => ({ id: s.id, label: s.group, test: (p) => p.status === s.id }))];
 const FILTER_KEY = 'xloer-project-filter';
 const YEAR_KEY = 'xloer-project-year';
+const LOOK_KEY = 'xloer-project-look';
+const LOOKS = [{ id: 'cards', label: 'Kart görünümü', icon: 'grid' }, { id: 'rows', label: 'Liste görünümü', icon: 'list' }];
 const statusOf = (p) => PROJECT_STATUSES.find((s) => s.id === p.status);
 const EQUIPMENT = 'cihazlar';
 const TABS = PROJECT_SECTIONS.flatMap((s) => (s.key === 'form' ? [{ key: EQUIPMENT, label: 'Cihazlar' }, s] : [s]));
@@ -42,12 +44,13 @@ function formatSize(n) {
 }
 
 // onOpen(id): show that project, or the list for null.
-export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, onInstruments, onFilter, onInvoice }) {
+export function createProjectsView(el, { onOpen, onSettings, onInstruments, onInvoice }) {
   let state = null;
   let openId = null;
   let tab = PROJECT_SECTIONS[0].key;
   let query = '';
   let filter = 'all';
+  let look = 'cards';
   // As on Faturalar: one year's projects, or all (null).
   let year = null;
   // One customer's projects (customerKey), or all ('').
@@ -56,6 +59,7 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
     year = Number(localStorage.getItem(YEAR_KEY)) || null;
     const kept = localStorage.getItem(FILTER_KEY);
     if (PROJECT_FILTERS.some((f) => f.id === kept)) filter = kept;
+    if (localStorage.getItem(LOOK_KEY) === 'rows') look = 'rows';
   } catch {}
   // What the device list of a project is searched for.
   let deviceQuery = '';
@@ -74,8 +78,8 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
   el.innerHTML = `
     <div class="prj-list">
       <header class="inv-head">
-        <button type="button" class="icon-btn" data-p="sidebar" title="Kenar çubuğunu aç/kapat">${icon('menu')}</button>
         <div class="hd-title"><h1 class="list-title"><span class="name">Projeler</span></h1></div>
+        <div class="seg prj-look" role="radiogroup" aria-label="Görünüm" id="prj-look">${LOOKS.map((l) => `<button type="button" role="radio" data-look="${l.id}" title="${l.label}" aria-label="${l.label}">${icon(l.icon, 16)}</button>`).join('')}</div>
         <button type="button" class="btn primary hd-new" data-p="new">+ Yeni proje</button>
       </header>
       <div class="inv-tools">
@@ -97,6 +101,13 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
     } catch {}
   }
 
+  function setLook(id) {
+    look = id;
+    try {
+      localStorage.setItem(LOOK_KEY, id);
+    } catch {}
+  }
+
   function setYear(y) {
     year = y;
     try {
@@ -107,7 +118,7 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
 
   const project = (id) => state?.projects.find((p) => p.id === id) ?? null;
   const customerOf = (p) => projectCustomer(p, knownCustomers(state));
-  // Of the year and customer chosen above the list; the sidebar shows the same.
+  // Of the year and customer chosen above the list.
   const matches = (p) => (!year || projectYear(p) === year) && (!customer || customerKey(customerOf(p)) === customer);
   const testFiles = (id, testId, group) => scans.get(id)?.tests[testId]?.[group] ?? [];
   function count(id, key) {
@@ -176,6 +187,19 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
     </article>`;
   }
 
+  function rowHtml(p) {
+    return `<div class="prj-row" role="row" data-id="${esc(p.id)}">
+      <span role="cell"><button type="button" class="prj-name" data-p="open" title="${esc(p.name)}">${esc(p.name)}</button></span>
+      <span role="cell" class="prj-customer">${esc(customerOf(p) || 'Müşteri yok')}</span>
+      <span role="cell">${statusChip(p)}</span>
+      <span role="cell">${p.notes ? `<button type="button" class="prj-row-note" data-p="notes" title="${esc(p.notes)}">${icon('notes', 14)}<span>${esc(p.notes)}</span></button>` : ''}</span>
+      <span role="cell" class="prj-date">${esc(formatDateTime(p.createdAt))}</span>
+      <span role="cell"><button type="button" class="icon-btn small" data-p="menu" title="Diğer">${icon('more')}</button></span>
+    </div>`;
+  }
+  const ROWS_HEAD = `<div class="prj-row head" role="row">${['Proje', 'Müşteri', 'Durum', 'Açıklama', 'Açılış', ''].map((x) => `<span role="columnheader">${x}</span>`).join('')}</div>`;
+  const listHtml = (list) => (look === 'rows' ? `<div class="prj-rows" role="table" aria-label="Projeler">${ROWS_HEAD}${list.map(rowHtml).join('')}</div>` : list.map(cardHtml).join(''));
+
   function drawList() {
     const words = fold(query).split(/\s+/).filter(Boolean);
     const { test } = PROJECT_FILTERS.find((f) => f.id === filter);
@@ -188,7 +212,12 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
     const list = found.filter(test).sort((a, b) => b.createdAt - a.createdAt);
     $('#prj-status').innerHTML = PROJECT_FILTERS.map((f) => `<button type="button" role="radio" aria-checked="${f.id === filter}" data-filter="${f.id}">${f.label} <span class="muted small">${found.filter(f.test).length}</span></button>`).join('');
     const shownYears = [...new Set(list.map(projectYear))].sort((a, b) => b - a);
-    $('#prj-grid').innerHTML = shownYears.map((y) => `<h2 class="prj-year">${y}<span>${list.filter((p) => projectYear(p) === y).length} proje</span></h2>${list.filter((p) => projectYear(p) === y).map(cardHtml).join('')}`).join('');
+    for (const b of $('#prj-look').children) b.setAttribute('aria-checked', String(b.dataset.look === look));
+    $('#prj-grid').classList.toggle('rows', look === 'rows');
+    $('#prj-grid').innerHTML = shownYears
+      .map((y) => [y, list.filter((p) => projectYear(p) === y)])
+      .map(([y, own]) => `<h2 class="prj-year">${y}<span>${own.length} proje</span></h2>${listHtml(own)}`)
+      .join('');
     const empty = $('#prj-empty');
     empty.hidden = list.length > 0;
     empty.textContent = state.projects.length ? (query ? 'Bu aramaya uyan proje yok.' : customer ? 'Bu müşterinin burada projesi yok.' : `${year ? `${year} yılında bu` : 'Bu'} durumda proje yok.`) : 'Henüz proje yok. “+ Yeni proje” ile ilkini aç; klasörleri bilgisayarında otomatik oluşur.';
@@ -625,6 +654,7 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
   function draw() {
     const p = project(openId);
     el.classList.toggle('one', !!p);
+    el.dataset.open = p?.id ?? '';
     if (p) drawOne(p);
     else drawList();
   }
@@ -783,10 +813,13 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
     const d = (name) => e.target.closest(`[data-${name}]`)?.dataset[name];
     if (d('filter')) {
       setFilter(d('filter'));
-      drawList();
-      return onFilter();
+      return drawList();
     }
-    const card = e.target.closest('.prj-card');
+    if (d('look')) {
+      setLook(d('look'));
+      return drawList();
+    }
+    const card = e.target.closest('.prj-card, .prj-row[data-id]');
     const p = project(card?.dataset.id ?? openId);
     if (d('tab')) {
       tab = d('tab');
@@ -802,8 +835,6 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
     }
     const by = act?.endsWith('-up') ? -1 : 1;
     switch (act) {
-      case 'sidebar':
-        return onToggleSidebar();
       case 'new':
         return newProject();
       case 'back':
@@ -867,13 +898,11 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
   el.addEventListener('change', (e) => {
     if (e.target.id === 'prj-year') {
       setYear(Number(e.target.value) || null);
-      drawList();
-      return onFilter();
+      return drawList();
     }
     if (e.target.id === 'prj-customer') {
       customer = e.target.value;
-      drawList();
-      return onFilter();
+      return drawList();
     }
     if (e.target.dataset.customer) {
       const name = e.target.value.trim();
@@ -905,10 +934,6 @@ export function createProjectsView(el, { onOpen, onToggleSidebar, onSettings, on
 
   return {
     render,
-    filter: () => filter,
-    year: () => year,
-    matches,
-    setFilter,
     hide: () => (shown = false),
     newProject,
     // Ctrl+N

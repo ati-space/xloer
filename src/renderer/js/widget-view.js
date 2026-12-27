@@ -72,7 +72,7 @@ function setState(next) {
   // The task in the text card was deleted (here or in the main window).
   const shown = textCardTaskId() && index.byId.get(textCardTaskId());
   if (textCardTaskId() && (!shown || shown.deletedAt)) closeTextCard();
-  applyTheme(state.settings.theme, state.settings.palette);
+  applyTheme(state.settings.theme);
   render();
 }
 

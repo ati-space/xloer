@@ -5,11 +5,10 @@ import { api } from './api.js';
 import { dayIcon, icon } from './icons.js';
 import { TaskTree } from './tree.js';
 import { createInvoicesView } from './invoices-view.js';
-import { PROJECT_FILTERS, createProjectsView } from './projects-view.js';
+import { createProjectsView } from './projects-view.js';
 import { createInstrumentsView } from './instruments-view.js';
 import { mountTemplates } from './templates-panel.js';
 import { changelogUnseen, openChangelog } from './changelog-view.js';
-import { PALETTES } from '../../shared/themes.js';
 import { calendarAnchor, closeCalendar } from './calendar.js';
 import { formatTrDate } from '../../shared/dates.js';
 import * as A from './actions.js';
@@ -18,10 +17,11 @@ import { INBOX_ID, MAX_DEPTH, ancestors, buildIndex, counts, depthOf, findTag, g
 import { fold } from '../../shared/search.js';
 import { openStagesDialog, renderStagesDialog } from './stages-dialog.js';
 import { openFeedback } from './feedback.js';
-import { TEMPLATES_FOLDER, projectYear } from '../../shared/projects.js';
+import { TEMPLATES_FOLDER } from '../../shared/projects.js';
 import { CHANGELOG } from '../../shared/changelog.js';
 import { buildCompletedRows, buildDueRows, buildListRows, buildSearchRows, buildStageRows, buildTagRows, buildTrashRows } from '../../shared/tree-rows.js';
 import { dateRangeLabel, formatEuro, formatEuroShort, shiftLabel, sortedRows, totalAmount } from '../../shared/invoices.js';
+
 
 const $ = (s) => document.querySelector(s);
 const els = {
@@ -63,12 +63,10 @@ const afterState = [];
 
 document.body.classList.add(`os-${api.platform}`);
 
-const invoices = createInvoicesView(els.invoices, { onToggleSidebar: () => toggleSidebar() });
+const invoices = createInvoicesView(els.invoices);
 const projects = createProjectsView(els.projects, {
-  onToggleSidebar: () => toggleSidebar(),
   onSettings: () => openSettings('templates'),
   onInstruments: () => go({ type: 'instruments' }),
-  onFilter: () => renderSidebar(),
   onInvoice: (id) =>
     whenReady(() => state.invoices.some((i) => i.id === id), () => {
       go({ type: 'invoices' });
@@ -76,12 +74,10 @@ const projects = createProjectsView(els.projects, {
     }),
   onOpen: (id) => whenReady(() => !id || state.projects.some((p) => p.id === id), () => go({ type: 'projects', id })),
 });
-const instruments = createInstrumentsView(els.instruments, { onToggleSidebar: () => toggleSidebar() });
-// Screens of their own, in place of the task list and its panel.
+const instruments = createInstrumentsView(els.instruments);
+// Screens of their own, in place of the sidebar, the task list and its panel.
 const FULL = ['invoices', 'projects', 'instruments'];
 const fullScreen = () => FULL.includes(view.type);
-// Projeler and Cihazlar share the sidebar with the projects in it.
-const inProjects = () => view.type === 'projects' || view.type === 'instruments';
 const homeView = () => ({ type: 'list', id: (state.lists.find((l) => !l.system) ?? state.lists[0]).id });
 
 const tree = new TaskTree(els.tree, {
@@ -123,7 +119,7 @@ function validView(v) {
 function setState(next) {
   state = next;
   index = buildIndex(state);
-  applyTheme(state.settings.theme, state.settings.palette);
+  applyTheme(state.settings.theme);
   if (!validView(view)) view = { type: 'list', id: (state.lists.find((l) => !l.system) ?? state.lists[0]).id };
   if (selectedId && !index.byId.get(selectedId)) selectedId = null;
   render();
@@ -232,32 +228,8 @@ function navItem(type, id, lead, label, count, { attrs = '', fill = null } = {})
     <span class="nav-icon">${lead}</span><span class="nav-label">${esc(label)}</span><span class="nav-count">${count || ''}</span></button>`;
 }
 
-// On these screens the sidebar holds the projects only: the states to choose
-// from, and the projects in the chosen one. They are of the year and customer
-// chosen on the screen; with all years, each year has its own heading.
-function renderProjectSidebar() {
-  const scroll = els.sidebar.querySelector('.side-scroll')?.scrollTop ?? 0;
-  const chosen = PROJECT_FILTERS.find((f) => f.id === projects.filter());
-  const items = (list) =>
-    `${list.map((p) => navItem('projects', p.id, p.notes ? `<span class="prj-nav-note">${icon('notes')}</span>` : icon('folder'), p.name, 0, { attrs: `title="${esc(p.notes ? `${p.name}\n\nAçıklama: ${p.notes}` : p.name)}"` })).join('')}`;
-  const year = projects.year();
-  const all = state.projects.filter(projects.matches);
-  const list = all.filter(chosen.test).sort((a, b) => b.createdAt - a.createdAt);
-  const years = [...new Set(list.map(projectYear))].sort((a, b) => b - a);
-  els.sidebar.innerHTML = `
-    <div class="side-top"></div>
-    <div class="side-scroll">
-      <div class="side-head"><span>Projeler${year ? ` ${year}` : ''}</span><button type="button" class="icon-btn small" data-side="add-project" title="Yeni proje (Ctrl+N)">${icon('plus', 15)}</button></div>
-      <div role="radiogroup" aria-label="Gösterilecek projeler">${PROJECT_FILTERS.map((f) => `<button type="button" class="nav-item${f === chosen ? ' picked' : ''}" role="radio" aria-checked="${f === chosen}" data-side="project-filter" data-status="${f.id}">
-        <span class="nav-icon">${icon(f.icon)}</span><span class="nav-label">${f.label}</span><span class="nav-count">${all.filter(f.test).length}</span></button>`).join('')}</div>
-      <div class="side-sep"></div>
-      ${years.map((y) => `${year ? '' : `<div class="side-head"><span>${y}</span></div>`}${items(list.filter((p) => projectYear(p) === y))}`).join('') || '<p class="side-empty">Burada proje yok.</p>'}
-    </div>`;
-  els.sidebar.querySelector('.side-scroll').scrollTop = scroll;
-}
-
 function renderSidebar() {
-  if (inProjects()) return renderProjectSidebar();
+  if (fullScreen()) return;
   const c = counts(state);
   const inbox = getList(state, INBOX_ID);
   const lists = state.lists.filter((l) => !l.system);
@@ -754,12 +726,6 @@ function listMenuItems(list) {
 els.sidebar.addEventListener('click', (e) => {
   if (e.target.closest('[data-side="add-list"]')) return addList();
   if (e.target.closest('[data-side="edit-stages"]')) return openStagesDialog(state);
-  if (e.target.closest('[data-side="add-project"]')) return projects.newProject();
-  const status = e.target.closest('[data-side="project-filter"]')?.dataset.status;
-  if (status) {
-    projects.setFilter(status);
-    return go({ type: 'projects', id: null });
-  }
   const item = e.target.closest('[data-view]');
   if (!item) return;
   go({ type: item.dataset.view, id: item.dataset.id ?? null });
@@ -1123,12 +1089,6 @@ async function openSettings(section = null) {
       ]
         .map(([v, l]) => `<button type="button" role="radio" aria-checked="${s.theme === v}" data-theme-opt="${v}">${l}</button>`)
         .join('')}</div>
-      <div class="palette-grid" role="radiogroup" aria-label="Renk teması">${PALETTES.map(
-        (p) => `<button type="button" role="radio" aria-checked="${s.palette === p.id}" data-palette-opt="${p.id}">
-          <span class="pal-sw" aria-hidden="true">${[p.dark.bg, p.dark.bar, p.dark.accent, p.light.bg].map((c) => `<i style="background:${c}"></i>`).join('')}</span>
-          <b>${esc(p.name)}</b><span>${esc(p.note)}</span>
-        </button>`,
-      ).join('')}</div>
     </section>
     <section>
       <h3>Uygulama</h3>
@@ -1192,11 +1152,6 @@ async function openSettings(section = null) {
         if (theme) {
           box.querySelectorAll('[data-theme-opt]').forEach((b) => b.setAttribute('aria-checked', String(b === theme)));
           return A.run({ type: 'settings/update', patch: { theme: theme.dataset.themeOpt } });
-        }
-        const palette = e.target.closest('[data-palette-opt]');
-        if (palette) {
-          box.querySelectorAll('[data-palette-opt]').forEach((b) => b.setAttribute('aria-checked', String(b === palette)));
-          return A.run({ type: 'settings/update', patch: { palette: palette.dataset.paletteOpt } });
         }
         const data = e.target.closest('[data-data]')?.dataset.data;
         if (data === 'changelog') return showChangelog();
@@ -1482,7 +1437,7 @@ const typing = (el) => el?.matches?.('input, textarea, select, [contenteditable=
 
 addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
-  if (inProjects()) {
+  if (view.type === 'projects' || view.type === 'instruments') {
     if (document.querySelector('.modal-back, .menu')) return;
     const screen = view.type === 'projects' ? projects : instruments;
     if (mod && (e.key === 'f' || e.key === 'n')) {

@@ -1,5 +1,5 @@
 // XLOER_SELF_TEST=<file.json>: the app starts as usual, checks that it really
-// works (the main window and its page, the styles and fonts, saving to the
+// works (the main window and its page, the styles, saving to the
 // data file, typing a customer on an invoice card, the widget, the paths it
 // runs from, the updater), writes what it
 // found to that file and quits. It never touches the real data: main.js gives
@@ -84,7 +84,7 @@ export async function runSelfTest(file, ctx) {
     if (reason) errors.push(reason);
     const c = report.checks;
     report.ok =
-      !errors.length && c.main?.rows > 0 && c.main.fonts.includes('Space Grotesk') && c.saved === true && c.customer === CUSTOMER && c.widget?.rows > 0 && !!c.updater;
+      !errors.length && c.main?.rows > 0 && c.main.font.includes('Segoe UI') && c.saved === true && c.customer === CUSTOMER && c.widget?.rows > 0 && !!c.updater;
     report.times.total = t();
     ctx.storage.flush();
     fs.writeFileSync(file, JSON.stringify(report, null, 2));

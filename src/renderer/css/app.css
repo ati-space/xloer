@@ -1053,6 +1053,16 @@ body.os-darwin .titlebar {
 .layout.mode-full .pane-detail {
   display: none;
 }
+/* Projeler, Cihazlar and Faturalar: the whole window beside the rail. */
+.layout.mode-full .sidebar,
+.layout.mode-full .side-resizer {
+  display: none;
+}
+.layout > .inv-pane,
+.layout > .prj-pane,
+.layout > .ins-pane {
+  grid-column: 2 / -1;
+}
 .layout.mode-invoices .inv-pane,
 .layout.mode-projects .prj-pane,
 .layout.mode-instruments .ins-pane {
@@ -2067,6 +2077,73 @@ body.file-over .file-drop {
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
   gap: 12px;
 }
+.prj-grid.rows {
+  grid-template-columns: minmax(0, 1fr);
+}
+.prj-look button {
+  display: flex;
+  align-items: center;
+}
+.prj-rows {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.prj-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) 130px minmax(0, 1.4fr) 126px 28px;
+  align-items: center;
+  gap: 16px;
+  min-height: 46px;
+  padding: 6px 10px 6px 16px;
+  cursor: pointer;
+}
+.prj-row + .prj-row {
+  border-top: 1px solid var(--line);
+}
+.prj-row.head {
+  min-height: 34px;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: default;
+}
+.prj-row:not(.head):hover {
+  background: var(--hover);
+}
+.prj-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prj-row .prj-name {
+  display: block;
+  max-width: 100%;
+  font-size: 14px;
+}
+.prj-row-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--accent-ink);
+  font-size: 13px;
+}
+.prj-row-note svg {
+  flex: none;
+}
+.prj-row-note span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 900px) {
+  .prj-row {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 130px minmax(0, 1fr) 28px;
+  }
+  .prj-row > :nth-child(5) {
+    display: none;
+  }
+}
 .prj-card {
   display: flex;
   flex-direction: column;
@@ -2114,18 +2191,6 @@ body.file-over .file-drop {
 }
 button.prj-chip:hover {
   box-shadow: inset 0 0 0 1px var(--text-3);
-}
-.nav-item.picked {
-  background: var(--accent-soft);
-  font-weight: 600;
-}
-.nav-item.picked .nav-icon,
-.nav-item.picked .nav-count {
-  color: var(--accent-ink);
-}
-.prj-nav-note {
-  display: flex;
-  color: var(--accent-ink);
 }
 .prj-customer {
   color: var(--text-2);

@@ -34,19 +34,14 @@ export function tagFill(color) {
 // ---------------------------------------------------------------- theme
 
 let themeSetting = 'dark';
-let themePalette = 'laboratuvar';
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');
 darkQuery.addEventListener('change', () => applyTheme(themeSetting));
 
-// Light or dark (or the system's), and the colour theme from Ayarlar.
-export function applyTheme(setting, palette = themePalette) {
+// Light or dark, or the system's.
+export function applyTheme(setting) {
   themeSetting = setting;
-  themePalette = palette;
   const dark = setting === 'system' ? darkQuery.matches : setting !== 'light';
-  const root = document.documentElement;
-  root.dataset.theme = dark ? 'dark' : 'light';
-  if (palette && palette !== 'laboratuvar') root.dataset.palette = palette;
-  else delete root.dataset.palette;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
 
 // ---------------------------------------------------------------- dates

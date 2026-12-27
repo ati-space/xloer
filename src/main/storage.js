@@ -54,6 +54,19 @@ export function createStorage(dir) {
     file,
     dir,
 
+    // The data as the version before left it, copied once on the first start of
+    // a new version, before anything reads or changes it.
+    keepBeforeUpdate(version) {
+      const target = path.join(backupDir, `surum-oncesi-v${version}.json`);
+      try {
+        if (!fs.existsSync(file) || fs.existsSync(target)) return;
+        fs.mkdirSync(backupDir, { recursive: true });
+        fs.copyFileSync(file, target);
+      } catch (err) {
+        console.error('Xloer: sürüm öncesi yedek alınamadı', err);
+      }
+    },
+
     // null when there is no data yet. A damaged file is set aside and the
     // newest readable backup is used instead.
     load() {

@@ -56,7 +56,7 @@ async function refresh() {
     if (!look) el.innerHTML = `<h1>Xloer</h1><p class="empty">${esc(err.message)}</p>`;
     return;
   }
-  applyTheme(look.theme, look.palette);
+  applyTheme(look.theme);
   const f = look.focus;
   const asked = f && f.at !== seen && !busy;
   if (asked) {

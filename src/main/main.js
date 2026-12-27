@@ -11,7 +11,6 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { dispatch, normalizeState, todayStr } from '../shared/store.js';
 import { seedState } from '../shared/seed.js';
-import { paletteOf } from '../shared/themes.js';
 import { parseTasksCsv } from '../shared/tasks-csv.js';
 import { createStorage } from './storage.js';
 import { createFastShot } from './fastshot.js';
@@ -83,6 +82,7 @@ function start() {
   if (isWin) app.setAppUserModelId('com.mericsdc.xloer');
   setupMenu();
   storage = createStorage(app.getPath('userData'));
+  storage.keepBeforeUpdate(app.getVersion());
   state = storage.load();
   if (!state) {
     state = seedState();
@@ -291,10 +291,9 @@ function updateLoginItem() {
 
 // The window colours of the chosen theme, light or dark (see shared/themes.js).
 function colors() {
-  const p = paletteOf(state.settings.palette);
-  const c = nativeTheme.shouldUseDarkColors ? p.dark : p.light;
-  // The window buttons sit in the 32px title bar, on its colour (--bg-rail).
-  return { bg: c.bg, widget: c.widget, overlay: { color: c.bg, symbolColor: c.text, height: 32 } };
+  // As --bg-list and --text in css/cam.css. The window buttons lie on the page.
+  const c = nativeTheme.shouldUseDarkColors ? { bg: '#060b18', text: '#f1f5fd' } : { bg: '#e4eaf4', text: '#0e1a31' };
+  return { bg: c.bg, widget: c.bg, overlay: { color: '#00000000', symbolColor: c.text, height: 32 } };
 }
 
 function updateThemeColors() {

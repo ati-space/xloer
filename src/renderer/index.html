@@ -6,9 +6,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Xloer</title>
     <link rel="stylesheet" href="css/base.css" />
-    <link rel="stylesheet" href="css/themes.css" />
     <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="css/cam.css" />
     <script type="module" src="js/main-view.js"></script>
+    <script type="module" src="js/cam.js"></script>
   </head>
   <body>
     <!-- The only part of the window that moves it; the window buttons sit at its right. -->
@@ -22,14 +23,14 @@
         <button type="button" class="rail-btn" data-rail="instruments" title="Cihazlar">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M6.8 10.5h2l1.4-2.7 2.4 5 1.5-2.3h3.1" /><path d="M7.5 16.2h.01M11 16.2h.01M15 16.2h2" /></svg>
         </button>
+        <button type="button" class="rail-btn" data-rail="invoices" title="Faturalar">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h12v17l-2.4-1.6-2 1.6-1.6-1.6-1.6 1.6-2-1.6L6 20.5z" /><path d="M14.5 8.2a3 3 0 1 0 0 4.6M8.8 9.6h4.4M8.8 11.4h4.4" /></svg>
+        </button>
         <button type="button" class="rail-btn" data-rail="tasks" title="Görevler">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4" /><path d="m8 12 3 3 5-6" /></svg>
         </button>
         <button type="button" class="rail-btn" data-rail="search" title="Ara (Ctrl+F)">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg>
-        </button>
-        <button type="button" class="rail-btn" data-rail="invoices" title="Faturalar">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h12v17l-2.4-1.6-2 1.6-1.6-1.6-1.6 1.6-2-1.6L6 20.5z" /><path d="M14.5 8.2a3 3 0 1 0 0 4.6M8.8 9.6h4.4M8.8 11.4h4.4" /></svg>
         </button>
         <button type="button" class="rail-btn" data-rail="widget" title="Masaüstü widget’ını aç/kapat">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="3" /><path d="M8 8.5h8M8 12h8M8 15.5h5" /></svg>

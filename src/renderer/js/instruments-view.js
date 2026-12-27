@@ -27,7 +27,7 @@ const FILTERS = [
   ['over', 'Geçmiş', (i) => calState(i, todayStr()) === 'over'],
 ];
 
-export function createInstrumentsView(el, { onToggleSidebar }) {
+export function createInstrumentsView(el) {
   let state = null;
   let query = '';
   let filter = 'all';
@@ -36,7 +36,6 @@ export function createInstrumentsView(el, { onToggleSidebar }) {
 
   el.innerHTML = `
     <header class="inv-head">
-      <button type="button" class="icon-btn" data-i="sidebar" title="Kenar çubuğunu aç/kapat">${icon('menu')}</button>
       <div class="hd-title"><h1 class="list-title"><span class="name">Cihazlar</span></h1></div>
       <button type="button" class="btn" data-i="excel">${icon('upload', 15)}Excel’den al</button>
       <button type="button" class="btn primary hd-new" data-i="new">+ Yeni cihaz</button>
@@ -157,8 +156,6 @@ export function createInstrumentsView(el, { onToggleSidebar }) {
     }
     const i = state.instruments.find((x) => x.id === e.target.closest('[data-id]')?.dataset.id);
     switch (e.target.closest('[data-i]')?.dataset.i) {
-      case 'sidebar':
-        return onToggleSidebar();
       case 'new':
         return edit();
       case 'excel':

@@ -1,0 +1,516 @@
+/* The look of Xloer ("Cam", glass): panes of glass float over a quiet, softly
+   lit navy backdrop, dark or light. Loaded over base.css and the page's own
+   styles in the main window, the widget and the page on the phone, so it only
+   restates what it changes. */
+
+:root:root[data-theme][data-theme] {
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --chamfer: none;
+  --chamfer-lg: none;
+  --r-pane: 24px;
+  --r-card: 18px;
+  --r-ctl: 11px;
+  --accent: #0a6fe0;
+  --on-accent: #ffffff;
+  --glass-blur: blur(40px) saturate(150%);
+  /* Quick to start, slow to settle. */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+:root:root[data-theme='dark'][data-theme] {
+  --bg-list: #060b18;
+  --bg-widget: #060b18;
+  --bg-rail: transparent;
+  --bg-side: transparent;
+  --bg-detail: transparent;
+  --light-1: #1d3768;
+  --light-2: #14284f;
+  --light-3: #10213f;
+  --glass: rgba(13, 22, 43, 0.58);
+  --glass-top: rgba(170, 200, 255, 0.08);
+  --float: rgba(22, 34, 62, 0.82);
+  --edge: rgba(170, 200, 255, 0.14);
+  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  --drop: 0 24px 60px rgba(0, 0, 0, 0.42);
+  --panel: rgba(160, 190, 255, 0.06);
+  --panel-2: rgba(160, 190, 255, 0.04);
+  --text: #f1f5fd;
+  --text-2: #bcc8df;
+  --text-3: #adbad4;
+  --line: rgba(160, 190, 255, 0.09);
+  --border: rgba(160, 190, 255, 0.15);
+  --hover: rgba(160, 190, 255, 0.08);
+  --selected: rgba(160, 190, 255, 0.15);
+  --nav-active: rgba(160, 190, 255, 0.15);
+  --input: rgba(160, 190, 255, 0.07);
+  --btn: rgba(160, 190, 255, 0.1);
+  --chip: rgba(160, 190, 255, 0.12);
+  --menu-bg: var(--float);
+  --shadow: 0 28px 80px rgba(0, 3, 14, 0.66);
+  --accent-ink: #8cc6ff;
+  --accent-soft: rgba(64, 150, 255, 0.17);
+  --seg-off: rgba(255, 255, 255, 0.13);
+  --done-fill: #4c5b7a;
+  --mark: rgba(64, 150, 255, 0.38);
+  --scroll: rgba(255, 255, 255, 0.2);
+  --total-bg: var(--panel);
+  --total-text: var(--text);
+  --viz-bar: #4a9eff;
+  --viz-dim: rgba(255, 255, 255, 0.17);
+  --toast-bg: rgba(238, 243, 252, 0.95);
+  --toast-text: #0e1a31;
+  --toast-action: #0a5fc2;
+  --accent: #2a6bd8;
+}
+:root:root[data-theme='light'][data-theme] {
+  --bg-list: #e4eaf4;
+  --bg-widget: #e4eaf4;
+  --bg-rail: transparent;
+  --bg-side: transparent;
+  --bg-detail: transparent;
+  --light-1: #ffffff;
+  --light-2: #b9cbe9;
+  --light-3: #d3dff2;
+  --glass: rgba(255, 255, 255, 0.56);
+  --glass-top: rgba(255, 255, 255, 0.5);
+  --float: rgba(251, 253, 255, 0.9);
+  --edge: rgba(255, 255, 255, 0.85);
+  --rim: inset 0 1px 0 #ffffff, inset 0 -1px 0 rgba(255, 255, 255, 0.4);
+  --drop: 0 18px 46px rgba(20, 45, 95, 0.15);
+  --panel: rgba(255, 255, 255, 0.62);
+  --panel-2: rgba(255, 255, 255, 0.45);
+  --text: #0e1a31;
+  --text-2: #3a4964;
+  --text-3: #4f5e7a;
+  --line: rgba(20, 50, 110, 0.1);
+  --border: rgba(20, 50, 110, 0.17);
+  --hover: rgba(20, 50, 110, 0.06);
+  --selected: rgba(255, 255, 255, 0.92);
+  --nav-active: rgba(255, 255, 255, 0.92);
+  --input: rgba(255, 255, 255, 0.7);
+  --btn: rgba(255, 255, 255, 0.78);
+  --chip: rgba(20, 50, 110, 0.08);
+  --menu-bg: var(--float);
+  --shadow: 0 28px 80px rgba(15, 35, 80, 0.28);
+  --accent-ink: #1a468c;
+  --accent-soft: rgba(28, 76, 150, 0.12);
+  --seg-off: rgba(20, 50, 110, 0.15);
+  --done-fill: #94a2bb;
+  --mark: rgba(28, 76, 150, 0.22);
+  --scroll: rgba(20, 50, 110, 0.24);
+  --total-bg: var(--panel);
+  --total-text: var(--text);
+  --viz-bar: #2a62b8;
+  --viz-dim: rgba(20, 50, 110, 0.18);
+  --toast-bg: rgba(14, 26, 49, 0.95);
+  --toast-text: #f1f5fd;
+  --toast-action: #8dbfff;
+  --accent: #1c4c96;
+}
+
+/* ---------------------------------------------------------------- backdrop */
+
+body {
+  background: var(--bg-list);
+}
+/* Light from the upper left, its echo at the lower right. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(60% 70% at 12% 0%, var(--light-1), transparent 100%),
+    radial-gradient(50% 60% at 92% 100%, var(--light-2), transparent 100%),
+    radial-gradient(40% 50% at 70% 10%, var(--light-3), transparent 100%);
+}
+
+/* ---------------------------------------------------------------- panes */
+
+.titlebar {
+  border-bottom: 0;
+  background: none;
+}
+.titlebar-name {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12px;
+}
+.layout {
+  --rail-w: 84px;
+  --side-w: var(--side-user, 256px);
+}
+.rail,
+.sidebar,
+.layout > .pane-list,
+.layout > .pane-detail,
+.layout > .inv-pane,
+.layout > .prj-pane,
+.layout > .ins-pane {
+  margin: 4px 6px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-pane);
+  background: linear-gradient(155deg, var(--glass-top), transparent 38%), var(--glass);
+  box-shadow: var(--rim), var(--drop);
+  backdrop-filter: var(--glass-blur);
+  overflow: hidden;
+}
+.layout > .pane-list,
+.layout > .pane-detail,
+.layout > .inv-pane,
+.layout > .prj-pane,
+.layout > .ins-pane {
+  margin-right: 12px;
+}
+.rail {
+  margin: 4px 6px 12px 12px;
+  padding: 14px 0 12px;
+  border-radius: 34px;
+}
+.rail-btn {
+  border-radius: 50%;
+  color: var(--text-2);
+}
+.rail-btn.active {
+  background: none;
+  color: var(--accent-ink);
+}
+.rail-logo {
+  border-radius: 14px;
+}
+.rail-dot {
+  box-shadow: none;
+}
+.layout.no-sidebar .sidebar {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- shapes */
+
+.btn,
+.input,
+.search-box,
+.inv-order select,
+.dash-customer select,
+.inv-card select,
+.inv-card input,
+.inv-card textarea,
+.icon-btn,
+.link-btn,
+.nav-item,
+.menu-item,
+.emoji-btn,
+.palette-grid button,
+.cal-day,
+.cal-hm,
+.row,
+.inline-edit {
+  border-radius: var(--r-ctl);
+}
+.btn,
+.seg,
+.seg button,
+.prj-chip,
+.tag-chip,
+.icon-btn,
+.link-btn,
+.inv-warn,
+.cl-now,
+.pipe-seg {
+  border-radius: 999px;
+}
+.btn {
+  box-shadow: inset 0 1px 0 var(--edge);
+  transition: background 0.2s, border-color 0.2s, transform 0.35s var(--ease);
+}
+.btn:hover:not(:disabled) {
+  background: var(--selected);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.btn.primary:not(.danger),
+.btn.primary:not(.danger):hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+.seg {
+  background: var(--input);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.seg button[aria-checked='true'],
+.seg button[aria-selected='true'] {
+  background: none;
+  box-shadow: none;
+}
+/* The chosen one's pill is a layer of its own: cam.js slides it across. */
+.seg button,
+.rail-btn {
+  position: relative;
+  isolation: isolate;
+}
+.seg button[aria-checked='true']::before,
+.seg button[aria-selected='true']::before,
+.rail-btn.active::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 999px;
+  background: var(--selected);
+  box-shadow: inset 0 1px 0 var(--edge), 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.seg button,
+.rail-btn,
+.nav-item,
+.menu-item,
+.icon-btn,
+.link-btn,
+.row {
+  transition: background 0.18s, color 0.18s, box-shadow 0.18s;
+}
+.nav-item.active,
+.row.selected {
+  box-shadow: inset 0 1px 0 var(--edge);
+}
+.prj-card,
+.prj-rows,
+.prj-files,
+.prj-notes,
+.prj-missing,
+.prj-report,
+.inv-card,
+.ins-table,
+.prj-tpl,
+.prj-group,
+.prj-shot,
+.update-notes,
+.side-total,
+.dash-card,
+.kpi,
+.prj-kinds button {
+  border-radius: var(--r-card);
+}
+.prj-card,
+.prj-rows,
+.dash-card,
+.kpi,
+.inv-card,
+.prj-files {
+  border-color: var(--border);
+  box-shadow: inset 0 1px 0 var(--edge);
+}
+.prj-card {
+  padding: 16px 14px 14px 18px;
+  transition: transform 0.45s var(--ease), background 0.25s, border-color 0.25s;
+}
+.prj-card:hover {
+  border-color: var(--edge);
+  background: var(--selected);
+  transform: translateY(-2px);
+}
+.prj-files {
+  overflow: hidden;
+}
+.dash-kpis {
+  gap: 12px;
+  border: 0;
+  background: none;
+}
+.kpi {
+  border: 1px solid var(--border);
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: none;
+}
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--scroll);
+  background-clip: content-box;
+}
+select option {
+  background: var(--bg-list);
+  color: var(--text);
+}
+
+/* The last square boxes. */
+.stat,
+.kpi,
+.inv-total,
+.side-total,
+.add-row {
+  clip-path: none;
+  border-radius: var(--r-card);
+}
+.kbd {
+  border-radius: 7px;
+}
+.check {
+  border-radius: 6px;
+}
+
+/* Small headings: sentence case, as the rest. */
+.side-head,
+.hd-date,
+.stat-label,
+.kpi-label,
+.side-total-label,
+.inv-total span,
+.inv-order span,
+.dash-customer span,
+.prj-meta label span,
+.inv-customer,
+.row.section,
+.row.group,
+.cl-kind {
+  letter-spacing: 0;
+  text-transform: none;
+}
+.side-head,
+.hd-date,
+.dash-customer span,
+.inv-order span {
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- over the window */
+
+.modal,
+.menu,
+.cal,
+.text-card {
+  border-color: var(--edge);
+  background: linear-gradient(155deg, var(--glass-top), transparent 42%), var(--float);
+  box-shadow: var(--rim), var(--shadow);
+  backdrop-filter: var(--glass-blur);
+}
+.modal {
+  overflow: hidden;
+  border-radius: 28px;
+}
+.modal-head {
+  padding: 18px 16px 4px 24px;
+}
+.modal-body {
+  padding-inline: 24px;
+}
+.modal-foot {
+  padding: 8px 24px 22px;
+}
+.modal-back {
+  background: rgba(0, 0, 0, 0.36);
+}
+.menu,
+.cal {
+  border-radius: 18px;
+}
+.toast {
+  border-radius: 999px;
+  padding: 10px 18px;
+  backdrop-filter: var(--glass-blur);
+}
+.list-title,
+.modal-head h2 {
+  font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  letter-spacing: -0.015em;
+}
+
+/* ---------------------------------------------------------------- motion */
+
+.modal-back {
+  animation: cam-fade 0.22s ease-out;
+}
+.modal {
+  animation: cam-rise 0.42s var(--ease);
+}
+.menu,
+.cal {
+  transform-origin: top left;
+  animation: cam-open 0.26s var(--ease);
+}
+.toast {
+  animation: cam-toast 0.42s var(--ease);
+}
+/* What is closed: cam.js leaves a copy behind to fade out. */
+.cam-leaving,
+.cam-leaving * {
+  animation: none !important;
+  pointer-events: none !important;
+}
+@keyframes cam-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes cam-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.975);
+  }
+}
+@keyframes cam-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+@keyframes cam-toast {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+  }
+}
+/* ---------------------------------------------------------------- widget and phone */
+
+/* The page behind the widget and the phone's is plain: small, and seen through. */
+body.widget::before {
+  opacity: 0.7;
+}
+.w-list-btn,
+.w-search,
+.w-add,
+.ph-row {
+  border-radius: var(--r-ctl);
+}
+.ph-row {
+  border-color: var(--border);
+}
+.w-scope,
+.w-update {
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-back,
+  .modal,
+  .menu,
+  .cal,
+  .toast {
+    animation: none;
+  }
+  .btn,
+  .prj-card {
+    transition: none;
+  }
+  .prj-card:hover,
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root:root[data-theme='dark'][data-theme] {
+    --glass: #0f1a31;
+    --float: #18264a;
+  }
+  :root:root[data-theme='light'][data-theme] {
+    --glass: #f7f8fa;
+    --float: #ffffff;
+  }
+}

@@ -41,7 +41,7 @@ function loadOrder() {
   return 'no';
 }
 
-export function createInvoicesView(el, { onToggleSidebar }) {
+export function createInvoicesView(el) {
   let state = null;
   let filter = '';
   let deferred = false;
@@ -73,7 +73,6 @@ export function createInvoicesView(el, { onToggleSidebar }) {
 
   el.innerHTML = `
     <header class="inv-head">
-      <button type="button" class="icon-btn" data-i="sidebar" title="Kenar çubuğunu aç/kapat">${icon('menu')}</button>
       <div class="hd-title"><div class="hd-date">Test faturaları</div><h1 class="list-title"><span class="name">Faturalar</span></h1></div>
       <div class="seg inv-tabs" role="radiogroup" aria-label="Görünüm">
         <button type="button" role="radio" data-tab="cards">Projeler</button>
@@ -885,7 +884,6 @@ export function createInvoicesView(el, { onToggleSidebar }) {
         'sep',
         { label: 'Hepsini kaldır…', icon: 'trash', danger: true, disabled: !state.invoices.length, action: () => removeCards(state.invoices) },
       ]);
-    else if (b.dataset.i === 'sidebar') onToggleSidebar();
   });
 
   filterInput.addEventListener('input', () => {

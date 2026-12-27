@@ -1,4 +1,5 @@
-// The colour themes in Ayarlar → Görünüm. Their tokens live in
+// Not shown since 1.24.0, which has one look (css/cam.css); the setting is
+// still kept. The colour themes that were in Ayarlar → Görünüm. Their tokens live in
 // renderer/css/base.css (Laboratuvar) and renderer/css/themes.css (the rest).
 // The window colours here are each theme's --bg-list, --bg-widget,
 // --bg-detail (the Windows title bar) and --text, so a window never shows

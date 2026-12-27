@@ -10,10 +10,14 @@ export const CHANGELOG = [
   {
     version: '1.24.0',
     date: '2026-12-28',
-    title: 'Projeler: klasörler, fotoğraflar, formlar ve taslak rapor',
+    title: 'Yeni tasarım; Projeler, Cihazlar ve taslak rapor',
     items: [
+      ['new', 'Yeni görünüm: lacivert cam tasarım, koyu ve açık temasıyla; ekranlar arasında hafif geçişler. Eski renk temalarının yerini aldı'],
       ['new', 'Projeler bölümü: yeni proje açınca klasörleri (teklif, fikstür, test, formlar, rapor) seçtiğiniz konumda oluşur. Dosyaları sekmelere sürükleyip bırakın; hepsi kendi bilgisayarınızda kalır'],
       ['new', 'Projeler yıla, müşteriye ve duruma göre süzülür. Müşteri proje adından okunur, yanlışsa elle düzeltilir; açıklaması olan projeler işaretlidir'],
+      ['new', 'Projeler kart ya da liste halinde gösterilir'],
+      ['better', 'Projeler, Cihazlar ve Faturalar tam sayfa açılır; Faturalar’ın simgesi Cihazlar’ın altında'],
+      ['better', 'Güncellemeden sonraki ilk açılışta önceki verilerinizin bir kopyası yedekler klasörüne alınır'],
       ['new', 'Cihazlar bölümü: cihaz listesi, kategoriler ve kalibrasyon tarihleri. Projede kullanılan cihazlar listeden işaretlenir'],
       ['new', 'Rapor taslağı: Word şablonunuz test bilgileri, fotoğraflar ve cihazlarla doldurulur, arkasında DRAFT yazar. Word’de düzenleyip “PDF’e bas” ile PDF alın (Word kurulu olmalı)'],
       ['new', 'Test takip formları: kâğıt formun resmini çekin, düzleştirilip PDF olarak projeye kaydedilsin. Aynı ağdaki telefon karekodla kamera olarak kullanılabilir'],
