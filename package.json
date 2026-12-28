@@ -1,7 +1,7 @@
 {
   "name": "xloer",
   "productName": "Xloer",
-  "version": "1.24.0",
+  "version": "1.25.0",
   "description": "Xloer: Windows masaüstü için görev, rapor ve fatura takip uygulaması",
   "author": "Mericsdc",
   "license": "Apache-2.0",
@@ -14,6 +14,7 @@
     "fastshot": "node scripts/build-fastshot.js",
     "sync-fastshot": "node scripts/sync-fastshot.js",
     "dist:win": "node scripts/release.js --build-only",
+    "dist:trial": "node scripts/make-trial.js",
     "dist:zip": "electron-builder --win zip --x64",
     "release": "node scripts/release.js"
   },

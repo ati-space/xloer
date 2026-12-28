@@ -67,6 +67,19 @@ export function createStorage(dir) {
       }
     },
 
+    // Without data of its own yet: a copy of that file, its widget hidden so
+    // that there are not two on the desktop.
+    startFrom(source) {
+      if (fs.existsSync(file) || !fs.existsSync(source)) return;
+      try {
+        const data = readJson(source);
+        if (data.settings?.widget) data.settings.widget.visible = false;
+        writeAtomic(file, JSON.stringify(data));
+      } catch (err) {
+        console.error('Xloer: başlangıç verisi kopyalanamadı', err);
+      }
+    },
+
     // null when there is no data yet. A damaged file is set aside and the
     // newest readable backup is used instead.
     load() {

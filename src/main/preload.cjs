@@ -18,6 +18,9 @@ contextBridge.exposeInMainWorld('xloer', {
   showMain: () => ipcRenderer.invoke('app:show-main'),
   importCsv: () => ipcRenderer.invoke('data:import-csv'),
   exportJson: () => ipcRenderer.invoke('data:export-json'),
+  // { ok, name, count }: the invoices with these ids, saved as an Excel file.
+  exportInvoices: (ids, name) => ipcRenderer.invoke('invoice:export', { ids, name }),
+  openExport: () => ipcRenderer.invoke('invoice:open-export'),
   importJson: () => ipcRenderer.invoke('data:import-json'),
   openDataDir: () => ipcRenderer.invoke('data:open-dir'),
   appInfo: () => ipcRenderer.invoke('app:info'),
@@ -35,6 +38,10 @@ contextBridge.exposeInMainWorld('xloer', {
   projects: {
     // A folder chosen by the user, or null.
     pickDir: (current) => ipcRenderer.invoke('project:pick-dir', current),
+    // Projects already in a folder: { root, found: [{ folder, name, year, sure, reports }] }.
+    find: (current) => ipcRenderer.invoke('project:find', current),
+    take: (folders) => ipcRenderer.invoke('project:import', folders),
+    openReport: (id, file) => ipcRenderer.invoke('project:open-report', { id, file }),
     create: (name, root, customer) => ipcRenderer.invoke('project:create', { name, root, customer }),
     scan: (id) => ipcRenderer.invoke('project:scan', id),
     // at: { section, testId, group }; testId and group for a test's own files.

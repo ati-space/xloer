@@ -1472,7 +1472,9 @@ addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- start
 
-appVersion = (await api.appInfo()).version;
+const about = await api.appInfo();
+appVersion = about.version;
+if (about.trial) document.title = document.querySelector('.titlebar-name').textContent = 'Xloer Deneme';
 const first = await api.getState();
 setState(first.state);
 for (const n of (await api.notices?.()) ?? []) if (n.type === 'device-names') invoices.showDeviceNames(n);

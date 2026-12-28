@@ -9,13 +9,15 @@ import { icon } from './icons.js';
 import * as A from './actions.js';
 import { confirmModal, esc, formatDateTime, menuAt, modal, toast } from './ui.js';
 import { fold } from '../../shared/search.js';
-import { DRAFT_MARK, FORMS, PROJECT_SECTIONS, PROJECT_STATUSES, REPORT_KINDS, TEST_GROUPS, formOf, groupOf, placeForYear, projectYear, reportLang, sectionOf, siblingYear } from '../../shared/projects.js';
+import { DRAFT_MARK, FORMS, PROJECT_SECTIONS, PROJECT_STATUSES, REPORT_KINDS, TEST_GROUPS, formOf, groupOf, placeForYear, isReportFile, projectYear, reportLang, sectionOf, siblingYear } from '../../shared/projects.js';
 import { byCategory, calState, dayText, instrumentName, parseDay } from '../../shared/instruments.js';
 import { todayStr } from '../../shared/store.js';
 import { invoiceRows, knownCustomers, projectCustomer, reportInfo } from '../../shared/project-facts.js';
 import { customerKey } from '../../shared/customers.js';
 import { isImageFile, scanDialog } from './scan-dialog.js';
 import { phoneDialog } from './phone-dialog.js';
+import { createProjectsDash } from './projects-dash.js';
+import { testKinds } from '../../shared/project-stats.js';
 import { calChip, instrumentText, sortedInstruments } from './instruments-view.js';
 
 // Which projects to show, and how.
@@ -23,6 +25,8 @@ const PROJECT_FILTERS = [{ id: 'all', label: 'Tümü', test: () => true }, ...PR
 const FILTER_KEY = 'xloer-project-filter';
 const YEAR_KEY = 'xloer-project-year';
 const LOOK_KEY = 'xloer-project-look';
+const SCREEN_KEY = 'xloer-project-screen';
+const ROOT_KEY = 'xloer-project-root';
 const LOOKS = [{ id: 'cards', label: 'Kart görünümü', icon: 'grid' }, { id: 'rows', label: 'Liste görünümü', icon: 'list' }];
 const statusOf = (p) => PROJECT_STATUSES.find((s) => s.id === p.status);
 const EQUIPMENT = 'cihazlar';
@@ -51,6 +55,8 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
   let query = '';
   let filter = 'all';
   let look = 'cards';
+  // 'list', or 'dash' for the Pano.
+  let screen = 'list';
   // As on Faturalar: one year's projects, or all (null).
   let year = null;
   // One customer's projects (customerKey), or all ('').
@@ -60,6 +66,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     const kept = localStorage.getItem(FILTER_KEY);
     if (PROJECT_FILTERS.some((f) => f.id === kept)) filter = kept;
     if (localStorage.getItem(LOOK_KEY) === 'rows') look = 'rows';
+    if (localStorage.getItem(SCREEN_KEY) === 'dash') screen = 'dash';
   } catch {}
   // What the device list of a project is searched for.
   let deviceQuery = '';
@@ -79,6 +86,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     <div class="prj-list">
       <header class="inv-head">
         <div class="hd-title"><h1 class="list-title"><span class="name">Projeler</span></h1></div>
+        <div class="seg inv-tabs" role="radiogroup" aria-label="Ekran" id="prj-screen"><button type="button" role="radio" data-screen="list">Liste</button><button type="button" role="radio" data-screen="dash">Pano</button></div>
         <div class="seg prj-look" role="radiogroup" aria-label="Görünüm" id="prj-look">${LOOKS.map((l) => `<button type="button" role="radio" data-look="${l.id}" title="${l.label}" aria-label="${l.label}">${icon(l.icon, 16)}</button>`).join('')}</div>
         <button type="button" class="btn primary hd-new" data-p="new">+ Yeni proje</button>
       </header>
@@ -87,12 +95,19 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
         <label class="inv-order" title="Gösterilecek yıl"><span>Yıl</span><select id="prj-year"></select></label>
         <label class="inv-order"><span>Müşteri</span><select id="prj-customer"></select></label>
         <div class="seg" role="radiogroup" aria-label="Durum" id="prj-status"></div>
+        <span class="flex"></span>
+        <button type="button" class="link-btn inv-xlsx" data-p="find" title="Bilgisayardaki proje klasörlerini listeye al">${icon('folder', 14)}Klasörden al</button>
       </div>
       <div class="inv-body scroll"><div class="prj-grid" id="prj-grid"></div><p class="empty" id="prj-empty" hidden></p></div>
+      <div class="dash prj-dash" id="prj-dash"></div>
     </div>
     <div class="prj-one" id="prj-one"></div>`;
   const $ = (s) => el.querySelector(s);
   const search = $('#prj-filter');
+  const dash = createProjectsDash($('#prj-dash'), {
+    onYear: (y) => (setYear(y === year ? null : y), drawList()),
+    onCustomer: (key) => ((customer = key === customer ? '' : key), drawList()),
+  });
 
   function setFilter(id) {
     filter = id;
@@ -108,6 +123,13 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     } catch {}
   }
 
+  function setScreen(id) {
+    screen = id;
+    try {
+      localStorage.setItem(SCREEN_KEY, id);
+    } catch {}
+  }
+
   function setYear(y) {
     year = y;
     try {
@@ -117,9 +139,23 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
   }
 
   const project = (id) => state?.projects.find((p) => p.id === id) ?? null;
-  const customerOf = (p) => projectCustomer(p, knownCustomers(state));
+  // Read from the titles once per state: there can be many hundreds of projects.
+  let readFrom = null;
+  let customers = new Map();
+  let known = [];
+  function customerOf(p) {
+    if (readFrom !== state) {
+      readFrom = state;
+      known = knownCustomers(state);
+      customers = new Map();
+    }
+    if (!customers.has(p.id)) customers.set(p.id, projectCustomer(p, known));
+    return customers.get(p.id);
+  }
   // Of the year and customer chosen above the list.
   const matches = (p) => (!year || projectYear(p) === year) && (!customer || customerKey(customerOf(p)) === customer);
+  // One taken over from the computer keeps its reports' names; others are read.
+  const reportsOf = (p) => (p.archived ? p.reports : (scans.get(p.id)?.sections.rapor ?? []).filter((f) => !f.dir && isReportFile(f.name) && !f.name.includes(DRAFT_MARK)).map((f) => f.name));
   const testFiles = (id, testId, group) => scans.get(id)?.tests[testId]?.[group] ?? [];
   function count(id, key) {
     if (key === EQUIPMENT) return project(id).instruments.length;
@@ -162,7 +198,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
 
   const setStatus = (p, status) => A.run({ type: 'project/update', id: p.id, patch: { status, keepOpen: status === 'active' && filled(p.id) === PROJECT_SECTIONS.length } });
   const statusItems = (p) => PROJECT_STATUSES.map((s) => ({ label: s.label, icon: s.icon, checked: p.status === s.id, action: () => p.status === s.id || setStatus(p, s.id) }));
-  const rescan = () => scan(openId ? [openId] : state.projects.map((p) => p.id));
+  const rescan = () => scan(openId ? [openId] : state.projects.filter((p) => !p.archived).map((p) => p.id));
 
   // Files may have been added or removed in Explorer meanwhile.
   addEventListener('focus', () => shown && rescan());
@@ -174,6 +210,26 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     return `<span class="prj-chips"><button type="button" class="prj-chip st-${p.status}" data-p="status" title="Durumu değiştir">${statusOf(p).label}${icon('chevron', 12)}</button>${more}${missing}</span>`;
   }
 
+  function reportChip(p) {
+    const n = reportsOf(p).length;
+    return n ? `<button type="button" class="prj-chip reports" data-p="reports" title="Raporu aç">${icon('notes', 12)}${n} rapor</button>` : '';
+  }
+  // The day it was made, unless its folder was copied here in another year.
+  const madeText = (p) => (p.year && new Date(p.createdAt).getFullYear() !== p.year ? String(p.year) : formatDateTime(p.createdAt));
+
+  async function openReport(p, file) {
+    const r = p.archived ? await api.projects.openReport(p.id, file) : await api.projects.open(p.id, { section: 'rapor' }, file);
+    if (!r.ok) toast(r.error, { error: true });
+  }
+  function showReports(p, at) {
+    const files = reportsOf(p);
+    if (files.length === 1) return openReport(p, files[0]);
+    menuAt(at, [
+      ...files.slice(0, 12).map((f) => ({ label: f.split(/[\\/]/).pop(), icon: 'notes', action: () => openReport(p, f) })),
+      ...(files.length > 12 ? ['sep', { label: `Hepsi (${files.length})`, icon: 'folder', action: () => ((tab = 'rapor'), onOpen(p.id)) }] : []),
+    ]);
+  }
+
   function cardHtml(p) {
     return `<article class="prj-card" data-id="${esc(p.id)}">
       <header>
@@ -181,9 +237,9 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
         <button type="button" class="icon-btn small" data-p="menu" title="Diğer">${icon('more')}</button>
       </header>
       <span class="prj-customer">${esc(customerOf(p) || 'Müşteri yok')}</span>
-      ${statusChip(p, p.notes ? `<button type="button" class="prj-chip note" data-p="notes" title="${esc(p.notes)}">${icon('notes', 12)}Açıklama var</button>` : '')}
+      ${statusChip(p, reportChip(p) + (p.notes ? `<button type="button" class="prj-chip note" data-p="notes" title="${esc(p.notes)}">${icon('notes', 12)}Açıklama var</button>` : ''))}
       ${p.notes ? `<p class="prj-note" title="${esc(p.notes)}">${esc(p.notes)}</p>` : ''}
-      <span class="prj-date">${icon('calendar', 13)}${esc(formatDateTime(p.createdAt))}</span>
+      <span class="prj-date">${icon('calendar', 13)}${esc(madeText(p))}</span>
     </article>`;
   }
 
@@ -192,12 +248,13 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       <span role="cell"><button type="button" class="prj-name" data-p="open" title="${esc(p.name)}">${esc(p.name)}</button></span>
       <span role="cell" class="prj-customer">${esc(customerOf(p) || 'Müşteri yok')}</span>
       <span role="cell">${statusChip(p)}</span>
+      <span role="cell">${reportChip(p)}</span>
       <span role="cell">${p.notes ? `<button type="button" class="prj-row-note" data-p="notes" title="${esc(p.notes)}">${icon('notes', 14)}<span>${esc(p.notes)}</span></button>` : ''}</span>
-      <span role="cell" class="prj-date">${esc(formatDateTime(p.createdAt))}</span>
+      <span role="cell" class="prj-date">${esc(madeText(p))}</span>
       <span role="cell"><button type="button" class="icon-btn small" data-p="menu" title="Diğer">${icon('more')}</button></span>
     </div>`;
   }
-  const ROWS_HEAD = `<div class="prj-row head" role="row">${['Proje', 'Müşteri', 'Durum', 'Açıklama', 'Açılış', ''].map((x) => `<span role="columnheader">${x}</span>`).join('')}</div>`;
+  const ROWS_HEAD = `<div class="prj-row head" role="row">${['Proje', 'Müşteri', 'Durum', 'Rapor', 'Açıklama', 'Açılış', ''].map((x) => `<span role="columnheader">${x}</span>`).join('')}</div>`;
   const listHtml = (list) => (look === 'rows' ? `<div class="prj-rows" role="table" aria-label="Projeler">${ROWS_HEAD}${list.map(rowHtml).join('')}</div>` : list.map(cardHtml).join(''));
 
   function drawList() {
@@ -208,9 +265,23 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     const names = new Map();
     for (const p of state.projects) if (customerOf(p) && !names.has(customerKey(customerOf(p)))) names.set(customerKey(customerOf(p)), customerOf(p));
     $('#prj-customer').innerHTML = `<option value="">Tüm müşteriler</option>${[...names].sort((a, b) => a[1].localeCompare(b[1], 'tr')).map(([k, n]) => `<option value="${esc(k)}"${k === customer ? ' selected' : ''}>${esc(n)}</option>`).join('')}`;
-    const found = state.projects.filter((p) => matches(p) && words.every((w) => fold(`${p.name} ${customerOf(p)} ${p.notes}`).includes(w)));
-    const list = found.filter(test).sort((a, b) => b.createdAt - a.createdAt);
+    const said = (p) => {
+      const hay = fold(`${p.name} ${customerOf(p)} ${p.notes} ${p.reports.join(' ')}`);
+      return words.every((w) => hay.includes(w));
+    };
+    const asked = state.projects.filter(said);
+    const found = asked.filter(matches);
+    const list = found.filter(test).sort((a, b) => b.createdAt - a.createdAt || b.name.localeCompare(a.name, 'tr', { numeric: true }));
     $('#prj-status').innerHTML = PROJECT_FILTERS.map((f) => `<button type="button" role="radio" aria-checked="${f.id === filter}" data-filter="${f.id}">${f.label} <span class="muted small">${found.filter(f.test).length}</span></button>`).join('');
+    for (const b of $('#prj-screen').children) b.setAttribute('aria-checked', String(b.dataset.screen === screen));
+    el.classList.toggle('dash-on', screen === 'dash');
+    if (screen === 'dash') {
+      const items = asked.filter(test).map((p) => {
+        const inv = state.invoices.find((i) => i.id === p.invoiceId);
+        return { project: p, customer: customerOf(p), reports: reportsOf(p).length, kinds: testKinds([p.name, ...p.tests.map((t) => t.name), ...(inv?.rows ?? []).map((r) => r.test)]) };
+      });
+      return dash.render({ items, year, customer, yearOf: projectYear, empty: state.projects.length ? 'Bu süzgece uyan proje yok.' : 'Henüz proje yok. “Klasörden al” ile bilgisayarındaki projeleri listeye ekle; pano kendiliğinden dolar.' });
+    }
     const shownYears = [...new Set(list.map(projectYear))].sort((a, b) => b - a);
     for (const b of $('#prj-look').children) b.setAttribute('aria-checked', String(b.dataset.look === look));
     $('#prj-grid').classList.toggle('rows', look === 'rows');
@@ -220,7 +291,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       .join('');
     const empty = $('#prj-empty');
     empty.hidden = list.length > 0;
-    empty.textContent = state.projects.length ? (query ? 'Bu aramaya uyan proje yok.' : customer ? 'Bu müşterinin burada projesi yok.' : `${year ? `${year} yılında bu` : 'Bu'} durumda proje yok.`) : 'Henüz proje yok. “+ Yeni proje” ile ilkini aç; klasörleri bilgisayarında otomatik oluşur.';
+    empty.textContent = state.projects.length ? (query ? 'Bu aramaya uyan proje yok.' : customer ? 'Bu müşterinin burada projesi yok.' : `${year ? `${year} yılında bu` : 'Bu'} durumda proje yok.`) : 'Henüz proje yok. “+ Yeni proje” ile ilkini aç ya da “Klasörden al” ile bilgisayarındaki projeleri listeye ekle.';
   }
 
   function reportHtml(p) {
@@ -664,8 +735,9 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     const entered = !shown || openId !== id;
     shown = true;
     openId = id && project(id) ? id : null;
-    const unread = state.projects.filter((p) => !scans.has(p.id)).map((p) => p.id);
+    const unread = state.projects.filter((p) => !scans.has(p.id) && (!p.archived || p.id === id)).map((p) => p.id);
     draw();
+    if (entered && openId && project(openId).archived) tab = 'rapor';
     if (entered) rescan();
     else if (unread.length) scan(unread);
   }
@@ -723,6 +795,68 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     if (year) setYear(projectYear({ folder: r.folder, createdAt: Date.now() }));
     toast(`“${r.folder.split(/[\\/]/).pop()}” klasörü oluşturuldu.`);
     onOpen(r.id);
+  }
+
+  // Projects already on the computer: looked for in a folder, chosen by year.
+  async function takeOver() {
+    if (!api.projects) return toast('Klasörler yalnız masaüstü uygulamasında okunur.', { error: true });
+    let last = '';
+    try {
+      last = localStorage.getItem(ROOT_KEY) ?? '';
+    } catch {}
+    const r = await api.projects.find(last);
+    if (!r.ok) return toast(r.error, { error: true });
+    if (!r.root) return;
+    try {
+      localStorage.setItem(ROOT_KEY, r.root);
+    } catch {}
+    const key = (folder) => folder.replace(/[\\/]+/g, '\\').toLocaleLowerCase('tr');
+    const have = new Set(state.projects.map((p) => key(p.folder)));
+    const fresh = r.found.filter((p) => !have.has(key(p.folder)));
+    const old = r.found.filter((p) => have.has(key(p.folder)));
+    if (!r.found.length) return toast('Bu klasörde proje bulunamadı. İçinde yıl klasörleri (2025, 2026…) olan klasörü seçin.', { error: true, timeout: 8000 });
+    const sure = fresh.filter((p) => p.sure);
+    const doubt = fresh.filter((p) => !p.sure);
+    const years = [...new Set(sure.map((p) => p.year))];
+    const reported = (list) => list.filter((p) => p.reports.length).length;
+    const body = document.createElement('div');
+    body.className = 'prj-take';
+    body.innerHTML = `<p class="hint">${esc(r.root)}</p>
+      ${sure.length ? `<div class="prj-take-list">${years.map((y) => {
+        const own = sure.filter((p) => p.year === y);
+        return `<label><input type="checkbox" data-year="${y}" checked><b>${y}</b><span>${own.length} proje</span><span class="muted">${reported(own)} projede rapor var</span></label>`;
+      }).join('')}</div>` : '<p>Yeni proje yok.</p>'}
+      ${doubt.length ? `<details><summary>Proje olduğu anlaşılmayan ${doubt.length} klasör</summary><div class="prj-take-list">${doubt.map((p, i) => `<label title="${esc(p.folder)}"><input type="checkbox" data-doubt="${i}"><b>${p.year}</b><span>${esc(p.name)}</span></label>`).join('')}</div></details>` : ''}
+      ${old.length ? `<p>${old.length} proje zaten listede; rapor adları yenilenecek.</p>` : ''}
+      <p class="hint">Yalnız proje ve rapor adları alınır. Klasörlerdeki dosyalar kopyalanmaz, değiştirilmez.</p>`;
+    const folders = await modal({
+      title: `${sure.length + old.length} proje bulundu`,
+      body,
+      buttons: [
+        { label: 'Vazgeç', value: null },
+        {
+          label: sure.length ? 'Listeye al' : 'Tamam',
+          primary: true,
+          value: () => {
+            const on = (name) => new Set([...body.querySelectorAll(`[data-${name}]:checked`)].map((x) => Number(x.dataset[name])));
+            const [ys, ds] = [on('year'), on('doubt')];
+            return [...old, ...sure.filter((p) => ys.has(p.year)), ...doubt.filter((_p, i) => ds.has(i))].map((p) => p.folder);
+          },
+        },
+      ],
+    });
+    if (!folders?.length) return;
+    const done = await api.projects.take(folders);
+    if (!done.ok) return toast(done.error, { error: true });
+    if (done.added.length) {
+      setFilter('all');
+      customer = '';
+      setYear(null);
+      query = search.value = '';
+    }
+    drawList();
+    const parts = [done.added.length && `${done.added.length} proje listeye alındı`, done.updated && `${done.updated} projenin raporları yenilendi`, done.linked && `${done.linked} proje faturasıyla eşleşti`].filter(Boolean);
+    toast(parts.join(' · '), { timeout: 9000, ...(done.added.length && { action: { label: 'Geri al', run: () => A.run({ type: 'project/remove', ids: done.added }) } }) });
   }
 
   function reportAdded(r, where = sectionOf(tab).path.join(' › ')) {
@@ -815,6 +949,10 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       setFilter(d('filter'));
       return drawList();
     }
+    if (d('screen')) {
+      setScreen(d('screen'));
+      return drawList();
+    }
     if (d('look')) {
       setLook(d('look'));
       return drawList();
@@ -837,6 +975,10 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     switch (act) {
       case 'new':
         return newProject();
+      case 'find':
+        return takeOver();
+      case 'reports':
+        return showReports(p, e.target.closest('[data-p]'));
       case 'back':
         return onOpen(null);
       case 'menu':

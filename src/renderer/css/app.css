@@ -2091,7 +2091,7 @@ body.file-over .file-drop {
 }
 .prj-row {
   display: grid;
-  grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) 130px minmax(0, 1.4fr) 126px 28px;
+  grid-template-columns: minmax(0, 2.6fr) minmax(0, 0.9fr) 130px 92px minmax(0, 1.1fr) 126px 28px;
   align-items: center;
   gap: 16px;
   min-height: 46px;
@@ -2138,11 +2138,41 @@ body.file-over .file-drop {
 }
 @media (max-width: 900px) {
   .prj-row {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 130px minmax(0, 1fr) 28px;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 130px 92px minmax(0, 1fr) 28px;
   }
-  .prj-row > :nth-child(5) {
+  .prj-row > :nth-child(6) {
     display: none;
   }
+}
+/* The Pano in place of the list; the filters above it stay. */
+.prj-pane.dash-on .prj-list .inv-body,
+.prj-pane.dash-on .prj-look {
+  display: none;
+}
+.prj-pane.dash-on .prj-dash {
+  display: flex;
+}
+.prj-take-list {
+  max-height: 290px;
+  margin: 10px 0;
+  overflow-y: auto;
+}
+.prj-take-list label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 0 4px;
+}
+.prj-take-list label > span {
+  min-width: 90px;
+}
+.prj-take summary {
+  padding: 10px 4px;
+  cursor: pointer;
+}
+.prj-take .hint {
+  overflow-wrap: anywhere;
 }
 .prj-card {
   display: flex;

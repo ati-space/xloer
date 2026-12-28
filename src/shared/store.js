@@ -7,7 +7,7 @@ import { assignCustomers, customerKey } from './customers.js';
 import { DEFAULT_PALETTE, PALETTES } from './themes.js';
 import { DEFAULT_DEVICES, DEFAULT_TEST_TYPES } from './invoices.js';
 import { merges118, similarGroups } from './devices.js';
-import { PROJECT_STATUSES, REPORT_FIELDS, REPORT_KINDS, TEST_GROUPS, projectYear } from './projects.js';
+import { PROJECT_STATUSES, REPORT_FIELDS, REPORT_KINDS, TEST_GROUPS, isReportFile, projectYear } from './projects.js';
 import { knownCustomers, projectCustomer, titleFacts } from './project-facts.js';
 import { parseDay, sameInstrument } from './instruments.js';
 
@@ -334,6 +334,11 @@ function normalizeProject(p) {
     instruments: [...new Set((Array.isArray(p.instruments) ? p.instruments : []).filter((x) => typeof x === 'string'))],
     // Its card on Faturalar, once made from here.
     invoiceId: typeof p.invoiceId === 'string' ? p.invoiceId : null,
+    // Taken over from the computer's folders and finished: its folder is read
+    // only when it is opened, and the list knows its reports by name.
+    archived: p.archived === true,
+    year: Number.isInteger(p.year) && p.year >= 2000 && p.year <= 2100 ? p.year : null,
+    reports: (Array.isArray(p.reports) ? p.reports : []).filter((f) => typeof f === 'string' && isReportFile(f) && !/^[\\/]|:|(^|[\\/])\.\.([\\/]|$)/.test(f)).slice(0, 60),
     createdAt,
     updatedAt: num(p.updatedAt) ?? createdAt,
   };
@@ -978,7 +983,9 @@ const handlers = {
     const { status, keepOpen, report, folder, notes, info, instruments, customer } = { ...s.projects[i], ...patch };
     const known = instruments.filter((id) => s.instruments.some((x) => x.id === id));
     const before = projectCustomer(s.projects[i], knownCustomers(s));
-    s.projects[i] = normalizeProject({ ...s.projects[i], customer, status, keepOpen, report, folder, notes, info: { ...s.projects[i].info, ...info }, instruments: known, updatedAt: Date.now() });
+    // One taken up again is read like any other.
+    const archived = s.projects[i].archived && status === 'done';
+    s.projects[i] = normalizeProject({ ...s.projects[i], archived, customer, status, keepOpen, report, folder, notes, info: { ...s.projects[i].info, ...info }, instruments: known, updatedAt: Date.now() });
     // Its invoice follows, unless another name was typed there.
     const inv = 'customer' in patch && s.invoices.find((x) => x.id === s.projects[i].invoiceId);
     if (inv && (!inv.customer || customerKey(inv.customer) === customerKey(before))) inv.customer = projectCustomer(s.projects[i], knownCustomers(s));
@@ -1078,9 +1085,39 @@ const handlers = {
     return result;
   },
 
+  // Projects found in the computer's folders (src/main/archive.js). One already
+  // here, by its folder, only gets its reports read again.
+  'project/import'(s, { projects = [] }) {
+    const key = (folder) => folder.replace(/[\\/]+/g, '\\').toLocaleLowerCase('tr');
+    const have = new Map(s.projects.map((p) => [key(p.folder), p]));
+    const thisYear = Number(todayStr().slice(0, 4));
+    const result = { added: [], updated: 0, linked: 0 };
+    for (const { folder, name, year, at, reports = [] } of projects) {
+      const old = have.get(key(folder));
+      if (old) {
+        old.reports = normalizeProject({ ...old, reports }).reports;
+        result.updated++;
+        continue;
+      }
+      // This year's without a report may still be going on.
+      const done = year < thisYear || reports.length > 0;
+      const p = normalizeProject({ id: uid('p'), name, folder, year, reports, createdAt: at, status: done ? 'done' : 'active', archived: done });
+      const { code } = titleFacts(p.name);
+      const own = code ? s.invoices.filter((i) => foldName(i.code) === foldName(code)) : [];
+      if (own.length === 1) {
+        p.invoiceId = own[0].id;
+        result.linked++;
+      }
+      s.projects.push(p);
+      have.set(key(folder), p);
+      result.added.push(p.id);
+    }
+    return result;
+  },
+
   // Off the list only; the folder and its files stay where they are.
-  'project/remove'(s, { id }) {
-    s.projects = s.projects.filter((p) => p.id !== id);
+  'project/remove'(s, { id, ids = [id] }) {
+    s.projects = s.projects.filter((p) => !ids.includes(p.id));
   },
 
   // ---------------------------------------------------------------- invoices

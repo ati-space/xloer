@@ -8,6 +8,17 @@ export const KINDS = { new: 'Yeni', better: 'İyileştirme', fix: 'Düzeltme' };
 
 export const CHANGELOG = [
   {
+    version: '1.25.0',
+    date: '2026-12-28',
+    title: 'Eski projeler, proje panosu, Excel’e aktarma',
+    items: [
+      ['new', 'Faturalar’da “Excel’e aktar”: listede görünen ya da işaretli projeler Excel dosyası olur. İlk sayfada özet, ikincide test tabloları; dosya “Excel’den al” ile geri okunabilir'],
+      ['new', 'Projeler’de “Klasörden al”: bilgisayardaki proje klasörleri yıllara göre listeye gelir. Yalnız proje ve rapor adları alınır; dosyalar kopyalanmaz, değiştirilmez'],
+      ['new', 'Proje panosu: yıllara ve müşterilere göre proje sayısı, test türleri, raporu olan ve olmayanlar'],
+      ['new', 'Projenin raporları listeden tek tıkla açılır; proje aramasında rapor adı da aranır'],
+    ],
+  },
+  {
     version: '1.24.0',
     date: '2026-12-28',
     title: 'Yeni tasarım; Projeler, Cihazlar ve taslak rapor',

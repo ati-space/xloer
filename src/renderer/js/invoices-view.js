@@ -9,6 +9,7 @@ import { confirmModal, esc, menuAt, modal, toast } from './ui.js';
 import { todayStr } from '../../shared/store.js';
 import { fold } from '../../shared/search.js';
 import { INVOICE_ORDERS, billingYear, formatAmount, formatEuro, invoiceTitle, lastTestDate, parseAmount, parseInvoiceTitle, shiftLabel, sortInvoices, sortedRows, totalAmount } from '../../shared/invoices.js';
+import { api } from './api.js';
 import { readWorkbook } from '../../shared/xlsx.js';
 import { inflateRaw } from './inflate.js';
 import { createInvoiceDash } from './invoice-dash.js';
@@ -94,6 +95,7 @@ export function createInvoicesView(el) {
         .map(([k, v]) => `<option value="${k}"${k === order ? ' selected' : ''}>${esc(v)}</option>`)
         .join('')}</select></label>
       <button type="button" class="link-btn inv-xlsx" data-i="xlsx" title="Excel fatura dosyasını seç ya da pencereye sürükle">${icon('download', 14)}Excel’den al</button>
+      <button type="button" class="link-btn inv-xlsx" data-i="export" title="Listede görünen ya da seçili projeleri Excel dosyası olarak kaydet">${icon('upload', 14)}Excel’e aktar</button>
       <button type="button" class="link-btn inv-move-year" data-i="move-year" hidden>${icon('calendar', 14)}Yıla taşı</button>
       <button type="button" class="link-btn danger inv-clear" data-i="clear">${icon('trash', 14)}<span></span></button>
       <input type="file" id="inv-file" accept=".xlsx,.xlsm" hidden>
@@ -626,6 +628,21 @@ export function createInvoicesView(el) {
     if (fileInput.files[0]) importFile(fileInput.files[0]);
   });
 
+  // The ticked cards, else those on the screen, in its order.
+  async function exportFile() {
+    if (!api.exportInvoices) return toast('Excel dosyası yalnız masaüstü uygulamasında kaydedilir.', { error: true });
+    const picked = pickedInvoices();
+    const list = sortInvoices(picked.length ? picked : state.invoices.filter(matches), order);
+    if (!list.length) return toast('Aktarılacak proje yok.', { error: true });
+    // One year's file is named after it, so that reading it back puts them in it.
+    const years = new Set(list.map(billingYear));
+    const [only] = years;
+    const all = list.length === state.invoices.length;
+    const r = await api.exportInvoices(list.map((i) => i.id), years.size === 1 && only ? `Faturalar ${only}` : all ? 'Faturalar (tümü)' : 'Faturalar (seçilenler)');
+    if (r.ok) toast(`${r.count} proje “${r.name}” dosyasına aktarıldı`, { timeout: 9000, action: { label: 'Aç', run: () => api.openExport() } });
+    else if (!r.canceled) toast(r.error, { error: true, timeout: 8000 });
+  }
+
   // Bulk delete: every card, the ticked ones, or (under a search) the cards
   // the search left on screen.
   async function removeCards(gone, { picked = false } = {}) {
@@ -650,6 +667,7 @@ export function createInvoicesView(el) {
 
   el.querySelector('.inv-tools').addEventListener('click', (e) => {
     if (e.target.closest('[data-i="xlsx"]')) pickFile();
+    else if (e.target.closest('[data-i="export"]')) exportFile();
     else if (e.target.closest('[data-i="pick-none"]')) clearPicks();
     else if (e.target.closest('[data-i="move-year"]')) moveToYear(e.target.closest('[data-i="move-year"]'));
     else if (e.target.closest('[data-i="only-issues"]')) {
@@ -880,6 +898,7 @@ export function createInvoicesView(el) {
     else if (b.dataset.i === 'menu')
       menuAt(b, [
         { label: 'Excel’den içe aktar…', icon: 'download', action: pickFile },
+        { label: 'Excel’e aktar…', icon: 'upload', disabled: !state.invoices.length, action: exportFile },
         { label: 'Test sistemleri ve test türleri…', icon: 'settings', action: openManage, hint: similarDevices(state).length ? `${similarDevices(state).length} öneri` : undefined },
         'sep',
         { label: 'Hepsini kaldır…', icon: 'trash', danger: true, disabled: !state.invoices.length, action: () => removeCards(state.invoices) },

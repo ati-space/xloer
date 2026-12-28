@@ -17,6 +17,8 @@ import { createFastShot } from './fastshot.js';
 import { addFiles, addForms, addTemplates, createProjectFolder, createTestFolders, makeTemplateDir, newestTemplate, readTexts, scanProject, scanTemplates, sectionDir, sectionFile, templateFile, writeForm, writeNew } from './projects.js';
 import { buildReport, reportFileName } from './report.js';
 import { loadPicture, photoDay } from './pictures.js';
+import { findProjects } from './archive.js';
+import { writeZip } from './zip.js';
 import { placeThere, sendFolder } from './transfer.js';
 import { wordToPdf } from './word.js';
 import { createPhone } from './phone.js';
@@ -24,7 +26,8 @@ import { makePdf } from '../shared/pdf.js';
 import { knownCustomers, reportInfo } from '../shared/project-facts.js';
 import { readWorkbook } from '../shared/xlsx.js';
 import { parseInstrumentWorkbook } from '../shared/instruments.js';
-import { INSTRUMENTS_FILE, REPORT_KINDS, TEMPLATES_FOLDER, TEST_GROUPS, formOf, groupOf, projectYear, sectionOf } from '../shared/projects.js';
+import { invoiceWorkbookParts } from '../shared/invoice-export.js';
+import { INSTRUMENTS_FILE, REPORT_KINDS, TEMPLATES_FOLDER, TEST_GROUPS, folderSafe, formOf, groupOf, projectYear, sectionOf } from '../shared/projects.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -34,7 +37,9 @@ const isWin = process.platform === 'win32';
 const autostarted = process.argv.includes('--autostart');
 // See self-test.js.
 const selfTest = process.env.XLOER_SELF_TEST;
-
+// The copy for trying things out (scripts/make-trial.js): beside the installed
+// Xloer, on data of its own, without its updates, start-up entry or reminders.
+const trial = app.getName() === 'Xloer Deneme';
 
 const startedAt = Date.now();
 let state;
@@ -79,9 +84,11 @@ function changedSince(at) {
 // the widget, the tray icon and the updater follow once it has painted, so
 // they do not hold up the start.
 function start() {
-  if (isWin) app.setAppUserModelId('com.mericsdc.xloer');
+  if (isWin) app.setAppUserModelId(trial ? 'com.mericsdc.xloer.deneme' : 'com.mericsdc.xloer');
   setupMenu();
   storage = createStorage(app.getPath('userData'));
+  // It starts on a copy of the real data; the real file is only read.
+  if (trial && !selfTest) storage.startFrom(path.join(app.getPath('appData'), 'Xloer', 'xloer-data.json'));
   storage.keepBeforeUpdate(app.getVersion());
   state = storage.load();
   if (!state) {
@@ -113,9 +120,11 @@ function start() {
 async function startRest() {
   createTray();
   // Not in the self-test: the checked installers run without anyone dragging files.
-  if (!selfTest) fastshot = createFastShot({ onState: () => updateTrayMenu() });
+  // Beside the installed Xloer there would be two of them.
+  if (!selfTest && !trial) fastshot = createFastShot({ onState: () => updateTrayMenu() });
   applySettings(null);
   if (!selfTest) phone.resume().catch(() => {});
+  if (trial) return updateTrayMenu();
   // electron-updater and its dependencies load only now.
   const { createUpdater } = await import('./updater.js');
   updater = createUpdater({
@@ -285,7 +294,7 @@ function applySettings(prev) {
 const loginItemPath = () => process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
 
 function updateLoginItem() {
-  if (!isWin || !app.isPackaged || selfTest) return;
+  if (!isWin || !app.isPackaged || selfTest || trial) return;
   app.setLoginItemSettings({ openAtLogin: state.settings.startWithWindows, path: loginItemPath(), args: ['--autostart'] });
 }
 
@@ -516,7 +525,7 @@ function trayImage() {
 
 function createTray() {
   tray = new Tray(trayImage());
-  tray.setToolTip('Xloer');
+  tray.setToolTip(app.getName());
   tray.on('click', () => showMain());
   tray.on('balloon-click', () => (balloonTask ? navigate({ type: 'task', id: balloonTask }) : showMain()));
 }
@@ -531,7 +540,7 @@ function updateTrayMenu() {
       : u.status === 'available'
         ? { label: `Güncelleme var: v${u.version}`, click: () => navigate({ type: 'update' }) }
         : { label: 'Güncellemeleri denetle', enabled: u.status !== 'unsupported', click: () => navigate({ type: 'update' }) };
-  tray.setToolTip(u.status === 'available' || u.status === 'downloaded' ? `Xloer — güncelleme var (v${u.version})` : 'Xloer');
+  tray.setToolTip(u.status === 'available' || u.status === 'downloaded' ? `Xloer — güncelleme var (v${u.version})` : app.getName());
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Xloer’i aç', click: () => showMain() },
@@ -626,7 +635,7 @@ function registerIpc() {
   });
 
   // The updater loads a moment after start; until then it is "idle".
-  ipcMain.handle('update:get', () => updater?.get() ?? { status: 'idle' });
+  ipcMain.handle('update:get', () => updater?.get() ?? { status: trial ? 'unsupported' : 'idle' });
   ipcMain.handle('update:check', () => updater?.check());
   ipcMain.handle('update:versions', async () => {
     try {
@@ -652,6 +661,7 @@ function registerIpc() {
     version: app.getVersion(),
     platform: process.platform,
     dataFile: storage.file,
+    trial,
   }));
 
   ipcMain.handle('data:open-dir', () => shell.openPath(app.getPath('userData')));
@@ -678,6 +688,26 @@ function registerIpc() {
       return { ok: false, error: err.message };
     }
   });
+
+  // The invoices shown on the screen, in its order, as an Excel file.
+  let exported = null;
+  ipcMain.handle('invoice:export', async (e, { ids, name }) => {
+    const invoices = ids.map((id) => state.invoices.find((i) => i.id === id)).filter(Boolean);
+    const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), {
+      title: 'Faturaları Excel’e aktar',
+      defaultPath: path.join(app.getPath('documents'), `${folderSafe(name)}.xlsx`),
+      filters: [{ name: 'Excel dosyası', extensions: ['xlsx'] }],
+    });
+    if (canceled || !filePath) return { ok: false, canceled: true };
+    try {
+      await fs.promises.writeFile(filePath, writeZip(invoiceWorkbookParts(invoices)));
+      exported = filePath;
+      return { ok: true, name: path.basename(filePath), count: invoices.length };
+    } catch (err) {
+      return { ok: false, error: err.code === 'EBUSY' || err.code === 'EPERM' ? 'Dosya yazılamadı. Excel’de açıksa kapatıp tekrar deneyin.' : `Dosya yazılamadı: ${err.message}` };
+    }
+  });
+  ipcMain.handle('invoice:open-export', () => exported && shell.openPath(exported));
 
   ipcMain.handle('data:export-json', async (e) => {
     const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), {
@@ -738,6 +768,31 @@ function registerProjectIpc() {
       properties: ['openDirectory', 'createDirectory'],
     });
     return canceled ? null : (filePaths[0] ?? null);
+  });
+
+  // The projects already in a folder of the computer: looked for here, taken
+  // over with project:import. Only what was found can be taken over.
+  let found = [];
+  handle('project:find', async (current, win) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Projelerin bulunduğu klasörü seçin (ör. PROJELER)',
+      defaultPath: current || (state.settings.projectsDir && path.dirname(state.settings.projectsDir)) || app.getPath('documents'),
+      properties: ['openDirectory'],
+    });
+    if (canceled || !filePaths[0]) return { root: null };
+    found = await findProjects(filePaths[0]);
+    return { root: filePaths[0], found };
+  });
+  handle('project:import', (folders) => {
+    const wanted = new Set(folders);
+    const projects = found.filter((p) => wanted.has(p.folder));
+    storage.snapshot(state, 'proje-alma-oncesi');
+    return apply({ type: 'project/import', projects });
+  });
+  handle('project:open-report', async ({ id, file }) => {
+    const p = mustProject(id);
+    if (!p.reports.includes(file)) throw new Error('Rapor bulunamadı');
+    await openPath(path.join(p.folder, file));
   });
 
   handle('project:create', async ({ name, root, customer }) => {

@@ -102,11 +102,29 @@ export function folderSafe(name) {
     .replace(/[. ]+$/, '');
 }
 
+// ---------------------------------------------------------------- projects already on the computer
+
+const CODE = /^P(\d{2})-\d{1,5}-\d{1,5}/i;
+// Numbers once put before folder names ("12. P26-…") are not part of the name.
+export const cleanProjectName = (name) => String(name).replace(/^\d{1,3}[.)](\s+|(?=P\d{2}-))/i, '').trim();
+export const hasProjectCode = (name) => CODE.test(cleanProjectName(name));
+// 2026 for "P26-…", else null.
+export const codeYear = (name) => (hasProjectCode(name) ? 2000 + Number(CODE.exec(cleanProjectName(name))[1]) : null);
+// 2025 for "2025" or "2025 PROJELERİ", else null.
+export function yearIn(name) {
+  const m = /(?:^|\D)(20\d\d)(?!\d)/.exec(String(name));
+  return m ? Number(m[1]) : null;
+}
+// What may be listed and opened as a report.
+export const isReportFile = (name) => /\.(pdf|docx?)$/i.test(name) && !/^~\$/.test(name);
+
 const split = (dir) => String(dir ?? '').replace(/[\\/]+$/, '').split(/[\\/]+/);
 const YEAR = /^20\d\d$/;
 export const isYearPlace = (dir) => YEAR.test(split(dir).at(-1));
-// The year a project belongs to: its year folder's, else the one it was made in.
+// The year a project belongs to: the one it was found under, else its year
+// folder's, else the one it was made in.
 export function projectYear(p) {
+  if (p.year) return p.year;
   const place = split(p.folder).at(-2) ?? '';
   return YEAR.test(place) ? Number(place) : new Date(p.createdAt).getFullYear();
 }
