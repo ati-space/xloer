@@ -1103,6 +1103,8 @@ async function openSettings(section = null) {
       <div class="prj-dir"><span id="set-templates-dir">${esc(s.templatesDir || (s.projectsDir ? `${s.projectsDir}\\${TEMPLATES_FOLDER}` : 'Henüz seçilmedi'))}</span><button type="button" class="btn small" data-data="templates-dir">${icon('folder', 14)}Klasör seç</button></div>
       <span class="field-label spaced">Sunucu klasörü</span>
       <div class="prj-dir"><span id="set-server-dir">${esc(s.serverDir || 'Henüz seçilmedi')}</span><button type="button" class="btn small" data-data="server-dir">${icon('folder', 14)}Klasör seç</button></div>
+      <span class="field-label spaced">Test mühendisi (formlara yazılır)</span>
+      <input class="input" type="text" data-engineer value="${esc(s.engineer)}" maxlength="80" spellcheck="false" autocomplete="off" aria-label="Test mühendisi">
       <span class="field-label spaced">M-Files klasörü</span>
       <div class="prj-dir"><span id="set-mfiles-dir">${esc(s.mfilesDir || 'Henüz seçilmedi')}</span><button type="button" class="btn small" data-data="mfiles-dir">${icon('folder', 14)}Klasör seç</button></div>
     </section>
@@ -1191,7 +1193,8 @@ async function openSettings(section = null) {
       if (section) box.querySelector(`#set-${section}`).scrollIntoView({ block: 'start' });
       box.addEventListener('change', (e) => {
         const el = e.target;
-        if (el.dataset.set) A.run({ type: 'settings/update', patch: { [el.dataset.set]: el.checked } });
+        if (el.dataset.engineer != null) A.run({ type: 'settings/update', patch: { engineer: el.value.trim() } });
+        else if (el.dataset.set) A.run({ type: 'settings/update', patch: { [el.dataset.set]: el.checked } });
         else if (el.dataset.w && el.type === 'checkbox') A.run({ type: 'settings/update', patch: { widget: { [el.dataset.w]: el.checked } } });
         else if (el.dataset.w === 'opacity') A.run({ type: 'settings/update', patch: { widget: { opacity: Number(el.value) / 100 } } });
       });

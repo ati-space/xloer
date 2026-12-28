@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fold } from '../shared/search.js';
 import { TEMPLATES_FOLDER, cleanProjectName, codeYear, hasProjectCode, isReportFile, yearIn } from '../shared/projects.js';
 
-const SKIP = /^(\$|\.|~|system volume information$)/i;
+// "_": empty folders kept as a pattern.
+const SKIP = /^(\$|\.|~|_|system volume information$)/i;
 const SECTION = /^(teklif(ler)?|fikstur(ler)?|rapor(lar)?|test(ler)?|foto(lar|graflar)?|data)$/;
 // A year, a customer or a month's folder may come before the project's.
 const DEPTH = 4;
@@ -20,27 +21,40 @@ async function list(dir) {
   }
 }
 
-// The reports of a project, newest first: { file: 'RAPOR\\x.pdf', at }, from
-// its report folder, else from beside its other folders when named as one.
-export async function findReports(folder) {
-  const top = await list(folder);
+// A sub-project's own folders, in RAPOR; its data and forms are no reports.
+const NOT_REPORTS = /^(test(ler)?|test takip formlari|data|foto(lar|graflar)?|fikstur(ler)?|teklif(ler)?)$/;
+
+const KINDS = {
+  rapor: { dir: /^rapor/, loose: /rapor|report|^ar\d\d-/, inParts: true },
+  teklif: { dir: /^teklif/, loose: /teklif|^test\d{6}/, inParts: false },
+};
+
+// The reports or offers of a project, newest first ('RAPOR\\x.pdf'): from the
+// folder of that kind, else from beside its other folders when named as one.
+async function findFiles(folder, top, { dir, loose, inParts }) {
   const found = [];
   async function walk(rel, depth) {
     for (const e of await list(path.join(folder, rel))) {
       const file = path.join(rel, e.name);
       if (e.isDirectory()) {
-        if (depth < 3) await walk(file, depth + 1);
+        if (depth < 3 && !(inParts && NOT_REPORTS.test(fold(e.name)))) await walk(file, depth + 1);
       } else if (e.isFile() && isReportFile(e.name)) found.push(file);
     }
   }
-  const dirs = top.filter((e) => e.isDirectory() && fold(e.name).startsWith('rapor'));
+  const dirs = top.filter((e) => e.isDirectory() && dir.test(fold(e.name)));
   for (const d of dirs) await walk(d.name, 1);
-  if (!found.length) found.push(...top.filter((e) => e.isFile() && isReportFile(e.name) && /rapor|report|^ar\d\d-/.test(fold(e.name))).map((e) => e.name));
+  // Those of its sub-projects, each in a folder of its own beside them.
+  if (inParts) for (const d of top.filter((e) => e.isDirectory() && !dirs.includes(e) && !SECTION.test(fold(e.name)))) {
+    for (const e of await list(path.join(folder, d.name))) if (e.isDirectory() && dir.test(fold(e.name))) await walk(path.join(d.name, e.name), 2);
+  }
+  if (!found.length) found.push(...top.filter((e) => e.isFile() && isReportFile(e.name) && loose.test(fold(e.name))).map((e) => e.name));
   const dated = await Promise.all(found.map(async (file) => ({ file, at: await fsp.stat(path.join(folder, file)).then((s) => s.mtimeMs, () => 0) })));
   return dated.sort((a, b) => b.at - a.at).slice(0, MAX_REPORTS).map((x) => x.file);
 }
 
-// [{ folder, name, year, sure, at, reports }]. sure: named with a project code
+export const findReports = async (folder) => findFiles(folder, await list(folder), KINDS.rapor);
+
+// [{ folder, name, year, sure, at, reports, offers }]. sure: named with a project code
 // or holding a project's folders; else only a folder in a year's folder.
 export async function findProjects(root) {
   const found = [];
@@ -71,7 +85,8 @@ export async function findProjects(root) {
         const st = await fsp.stat(p.folder).catch(() => null);
         p.at = st ? Math.min(st.birthtimeMs || st.mtimeMs, st.mtimeMs) : Date.now();
         p.year ??= new Date(p.at).getFullYear();
-        p.reports = await findReports(p.folder);
+        const top = await list(p.folder);
+        [p.reports, p.offers] = await Promise.all([findFiles(p.folder, top, KINDS.rapor), findFiles(p.folder, top, KINDS.teklif)]);
       }
     }),
   );

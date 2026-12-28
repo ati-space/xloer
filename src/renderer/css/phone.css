@@ -62,6 +62,12 @@ body.phone {
   flex: none;
   color: var(--text-3);
 }
+.ph-of {
+  margin: -6px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-3);
+  font-size: 14px;
+}
 .ph-back {
   justify-self: start;
   min-height: 44px;

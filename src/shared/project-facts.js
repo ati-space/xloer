@@ -41,6 +41,23 @@ export function reportInfo(project, days, known = []) {
   return { ...project.info, ...Object.fromEntries(Object.entries(found).filter(([k]) => !project.info[k])) };
 }
 
+// A project as its report sees it. A sub-project's says the main project's
+// name, customer and details, besides its own number and dates. parts: the
+// sub-projects whose tests and devices go into the main project's report.
+export function forReport(project, projects, parts = []) {
+  const main = project.parent && projects.find((p) => p.id === project.parent);
+  if (main) {
+    const { reportNo: _no, tested: _days, ...shared } = main.info;
+    const own = Object.fromEntries(Object.entries(project.info).filter(([, v]) => v));
+    return { ...project, name: main.name, customer: main.customer, info: { ...project.info, ...shared, ...own } };
+  }
+  return {
+    ...project,
+    tests: [project, ...parts].flatMap((p) => p.tests),
+    instruments: [...new Set([project, ...parts].flatMap((p) => p.instruments))],
+  };
+}
+
 // ---------------------------------------------------------------- invoice
 
 const SHAKERS = ['Sarsıcılar'];

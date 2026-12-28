@@ -7,7 +7,7 @@ import { assignCustomers, customerKey } from './customers.js';
 import { DEFAULT_PALETTE, PALETTES } from './themes.js';
 import { DEFAULT_DEVICES, DEFAULT_TEST_TYPES } from './invoices.js';
 import { merges118, similarGroups } from './devices.js';
-import { PROJECT_STATUSES, REPORT_FIELDS, REPORT_KINDS, TEST_GROUPS, isReportFile, projectYear } from './projects.js';
+import { PROJECT_STATUSES, REPORT_FIELDS, REPORT_KINDS, TEST_GROUPS, isReportFile, partsOf, projectYear } from './projects.js';
 import { knownCustomers, projectCustomer, titleFacts } from './project-facts.js';
 import { parseDay, sameInstrument } from './instruments.js';
 
@@ -48,6 +48,12 @@ function defaultSettings() {
     // Where projects are copied to on request: the server and M-Files' drive.
     serverDir: '',
     mfilesDir: '',
+    // The vault, when this computer has more than one.
+    mfilesVault: '',
+    // The class last chosen there for a project's forms.
+    mfilesFormClass: '',
+    // The test engineer written on the test forms.
+    engineer: '',
     trayHintShown: false,
     // 1.18.0 merged test systems once; 1.19.0 undid some of it, 1.20.0 the
     // rest, putting names of one system under its main name (device/repair-names).
@@ -138,6 +144,9 @@ function normalizeSettings(raw = {}) {
     templatesDir: str(raw.templatesDir, d.templatesDir),
     serverDir: str(raw.serverDir, d.serverDir),
     mfilesDir: str(raw.mfilesDir, d.mfilesDir),
+    mfilesVault: str(raw.mfilesVault, d.mfilesVault),
+    mfilesFormClass: str(raw.mfilesFormClass, d.mfilesFormClass),
+    engineer: str(raw.engineer, d.engineer).trim(),
     trayHintShown: !!raw.trayHintShown,
     devicesMergedByName: !!raw.devicesMergedByName,
     devicesRepaired: !!raw.devicesRepaired,
@@ -257,6 +266,9 @@ export function normalizeState(raw) {
   s.instruments = (Array.isArray(raw.instruments) ? raw.instruments : []).map(normalizeInstrument).filter((i) => i && !instrumentIds.has(i.id) && instrumentIds.add(i.id));
   const projectIds = new Set();
   s.projects = (Array.isArray(raw.projects) ? raw.projects : []).map(normalizeProject).filter((p) => p && !projectIds.has(p.id) && projectIds.add(p.id));
+  // A sub-project whose main project is gone stands on its own again.
+  const mains = new Set(s.projects.filter((p) => !p.parent).map((p) => p.id));
+  for (const p of s.projects) if (p.parent && !mains.has(p.parent)) p.parent = null;
   s.stages = normalizeStages(raw.stages);
   for (const t of s.tasks) {
     if (Number.isInteger(t.stage)) t.stage = Array.isArray(raw.stages) ? null : (s.stages[t.stage]?.id ?? null);
@@ -309,12 +321,19 @@ function normalizeInvoice(i) {
 }
 
 // A project's files live in its folder (src/main/projects.js), not here.
+// Names of documents inside the project's folder.
+const filesWithin = (files) => (Array.isArray(files) ? files : []).filter((f) => typeof f === 'string' && isReportFile(f) && !/^[\\/]|:|(^|[\\/])\.\.([\\/]|$)/.test(f)).slice(0, 60);
+
 function normalizeProject(p) {
   if (!p || typeof p.id !== 'string') return null;
   const createdAt = num(p.createdAt) ?? Date.now();
   return {
     id: p.id,
     name: str(p.name, 'Adsız proje').trim(),
+    // The project this one is a sub-project ("alt proje") of, or null.
+    parent: typeof p.parent === 'string' && p.parent !== p.id ? p.parent : null,
+    // What its own tab beside its sub-projects' is called; '': its code.
+    label: str(p.label, '').trim().slice(0, 60),
     // Typed when the title names the wrong one; '': read from the title.
     customer: str(p.customer, '').trim(),
     folder: str(p.folder, ''),
@@ -337,11 +356,30 @@ function normalizeProject(p) {
     // Taken over from the computer's folders and finished: its folder is read
     // only when it is opened, and the list knows its reports by name.
     archived: p.archived === true,
+    // Copied there: { at, folder } per place; cleared: when its data and photos
+    // were taken off this computer afterwards.
+    sent: Object.fromEntries(['server', 'mfiles', 'forms'].flatMap((k) => (num(p.sent?.[k]?.at) ? [[k, { at: p.sent[k].at, folder: str(p.sent[k].folder, '') }]] : []))),
+    cleared: num(p.cleared),
+    // Its card in M-Files as last read (mfiles.js).
+    mfiles: normalizeCard(p.mfiles),
+    // Typed for the forms printed before the test: per follow-up form, and the
+    // answers of the risk analysis (risk-form.js). '' is an answer too.
+    once: Object.fromEntries(Object.entries(p.once && typeof p.once === 'object' ? p.once : {}).map(([k, v]) => [k, typed(v, 3000)]).filter(([, v]) => Object.keys(v).length)),
+    risk: typed(p.risk, 1000),
     year: Number.isInteger(p.year) && p.year >= 2000 && p.year <= 2100 ? p.year : null,
-    reports: (Array.isArray(p.reports) ? p.reports : []).filter((f) => typeof f === 'string' && isReportFile(f) && !/^[\\/]|:|(^|[\\/])\.\.([\\/]|$)/.test(f)).slice(0, 60),
+    reports: filesWithin(p.reports),
+    offers: filesWithin(p.offers),
     createdAt,
     updatedAt: num(p.updatedAt) ?? createdAt,
   };
+}
+
+const typed = (o, max) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).flatMap(([k, v]) => (typeof v === 'string' ? [[k.slice(0, 400), v.slice(0, max)]] : [])).slice(0, 400));
+
+function normalizeCard(c) {
+  if (!Number.isInteger(c?.id)) return null;
+  const props = (Array.isArray(c.props) ? c.props : []).filter((x) => typeof x?.name === 'string' && typeof x.value === 'string').slice(0, 80);
+  return { id: c.id, url: /^m-files:\/\//i.test(c.url) ? c.url : '', at: num(c.at) ?? Date.now(), props: props.map((x) => ({ name: x.name.slice(0, 120), value: x.value.slice(0, 1000) })) };
 }
 
 function normalizeTests(raw) {
@@ -354,6 +392,10 @@ function normalizeTests(raw) {
     const out = { id: t.id, folder: t.folder };
     for (const k of ['name', 'nameEn', 'standard', 'duration', 'procedure', 'procedureEn', 'result', 'resultEn']) out[k] = str(t[k], '').trim();
     out.name ||= t.folder;
+    // What the offer says of it, to look at while testing.
+    out.offer = str(t.offer, '').trim().slice(0, 600);
+    // Typed for the [gaps] of its procedure (test-values.js).
+    out.values = Object.fromEntries(Object.entries(t.values && typeof t.values === 'object' ? t.values : {}).flatMap(([k, v]) => (typeof v === 'string' && v.trim() ? [[k.slice(0, 80), v.trim().slice(0, 200)]] : [])).slice(0, 40));
     // Files by hand order, and what is added to a file's caption ("X-Ekseni").
     out.order = {};
     out.captions = {};
@@ -977,18 +1019,40 @@ const handlers = {
     return project.id;
   },
 
+  // A sub-project; its folder, inside the main one's, has been made by then.
+  'project/add-part'(s, { id, name, folder }) {
+    const main = mustFindProject(s, id);
+    if (main.parent) throw new Error('Alt projenin alt projesi olmaz');
+    const part = normalizeProject({ id: uid('p'), name, folder, parent: id });
+    s.projects.push(part);
+    return part.id;
+  },
+
   'project/update'(s, { id, patch = {} }) {
     const i = s.projects.findIndex((p) => p.id === id);
     if (i < 0) throw new Error('Proje bulunamadı');
-    const { status, keepOpen, report, folder, notes, info, instruments, customer } = { ...s.projects[i], ...patch };
+    const { status, keepOpen, report, folder, notes, info, instruments, customer, label, mfiles, once, risk } = { ...s.projects[i], ...patch };
     const known = instruments.filter((id) => s.instruments.some((x) => x.id === id));
     const before = projectCustomer(s.projects[i], knownCustomers(s));
     // One taken up again is read like any other.
     const archived = s.projects[i].archived && status === 'done';
-    s.projects[i] = normalizeProject({ ...s.projects[i], archived, customer, status, keepOpen, report, folder, notes, info: { ...s.projects[i].info, ...info }, instruments: known, updatedAt: Date.now() });
+    // A main project's name is its folder's; a sub-project is named freely.
+    const name = (s.projects[i].parent && typeof patch.name === 'string' && patch.name.trim()) || s.projects[i].name;
+    // The folders of its sub-projects have moved with it.
+    const old = s.projects[i].folder;
+    if (folder !== old) for (const x of partsOf(s.projects, id)) if (x.folder.startsWith(`${old}\\`)) x.folder = folder + x.folder.slice(old.length);
+    s.projects[i] = normalizeProject({ ...s.projects[i], name, archived, customer, label, mfiles, once, risk, status, keepOpen, report, folder, notes, info: { ...s.projects[i].info, ...info }, instruments: known, updatedAt: Date.now() });
     // Its invoice follows, unless another name was typed there.
     const inv = 'customer' in patch && s.invoices.find((x) => x.id === s.projects[i].invoiceId);
     if (inv && (!inv.customer || customerKey(inv.customer) === customerKey(before))) inv.customer = projectCustomer(s.projects[i], knownCustomers(s));
+  },
+
+  // Copied to a place, or its data taken off this computer after that.
+  'project/sent'(s, { id, place, folder, cleared = false }) {
+    const p = mustFindProject(s, id);
+    const at = Date.now();
+    if (place) p.sent = { ...p.sent, [place]: { at, folder } };
+    if (cleared) for (const x of [p, ...partsOf(s.projects, id)]) x.cleared = at;
   },
 
   // A test's folders have been made by then (main.js, project:add-test).
@@ -1036,8 +1100,15 @@ const handlers = {
       s.invoices.push(inv);
     } else if (!inv.customer) inv.customer = customer;
     let added = 0;
+    // As many of a test on a device as the project has: two sub-projects may
+    // have done the same one.
+    const there = [...inv.rows];
     for (const r of rows) {
-      if (inv.rows.some((x) => foldName(x.test) === foldName(r.test) && foldName(x.device) === foldName(r.device))) continue;
+      const at = there.findIndex((x) => foldName(x.test) === foldName(r.test) && foldName(x.device) === foldName(r.device));
+      if (at >= 0) {
+        there.splice(at, 1);
+        continue;
+      }
       inv.rows.push(normalizeRow({ ...r, id: uid('r') }));
       added++;
     }
@@ -1086,22 +1157,22 @@ const handlers = {
   },
 
   // Projects found in the computer's folders (src/main/archive.js). One already
-  // here, by its folder, only gets its reports read again.
+  // here, by its folder, only gets its reports and offers read again.
   'project/import'(s, { projects = [] }) {
     const key = (folder) => folder.replace(/[\\/]+/g, '\\').toLocaleLowerCase('tr');
     const have = new Map(s.projects.map((p) => [key(p.folder), p]));
     const thisYear = Number(todayStr().slice(0, 4));
     const result = { added: [], updated: 0, linked: 0 };
-    for (const { folder, name, year, at, reports = [] } of projects) {
+    for (const { folder, name, year, at, reports = [], offers = [] } of projects) {
       const old = have.get(key(folder));
       if (old) {
-        old.reports = normalizeProject({ ...old, reports }).reports;
+        Object.assign(old, { reports: filesWithin(reports), offers: filesWithin(offers) });
         result.updated++;
         continue;
       }
       // This year's without a report may still be going on.
       const done = year < thisYear || reports.length > 0;
-      const p = normalizeProject({ id: uid('p'), name, folder, year, reports, createdAt: at, status: done ? 'done' : 'active', archived: done });
+      const p = normalizeProject({ id: uid('p'), name, folder, year, reports, offers, createdAt: at, status: done ? 'done' : 'active', archived: done });
       const { code } = titleFacts(p.name);
       const own = code ? s.invoices.filter((i) => foldName(i.code) === foldName(code)) : [];
       if (own.length === 1) {
@@ -1117,7 +1188,8 @@ const handlers = {
 
   // Off the list only; the folder and its files stay where they are.
   'project/remove'(s, { id, ids = [id] }) {
-    s.projects = s.projects.filter((p) => !ids.includes(p.id));
+    // Its sub-projects go with it.
+    s.projects = s.projects.filter((p) => !ids.includes(p.id) && !ids.includes(p.parent));
   },
 
   // ---------------------------------------------------------------- invoices

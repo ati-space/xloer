@@ -1,10 +1,10 @@
 // A Word file to PDF, by the Word on this computer. A copy is converted, so a
 // report still open in Word goes as it was last saved and is left alone.
 
-import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { blocked, isBlocked, runFile } from './blocked.js';
 
 const SCRIPT = `
 $ErrorActionPreference = 'Stop'
@@ -30,13 +30,13 @@ export async function wordToPdf(file, target) {
     const pdf = path.join(dir, 'rapor.pdf');
     await fsp.copyFile(file, doc);
     await new Promise((resolve, reject) => {
-      execFile(
+      runFile(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(SCRIPT, 'utf16le').toString('base64')],
         { windowsHide: true, timeout: 120000, env: { ...process.env, XLOER_DOC: doc, XLOER_PDF: pdf } },
         (err, _out, stderr) => {
           if (!err) return resolve();
-          reject(new Error(stderr.includes('NOWORD') ? 'PDF için bu bilgisayarda Word kurulu olmalı.' : 'Word dosyayı PDF’e çeviremedi. Dosyayı Word’de açıp kontrol et.'));
+          reject(isBlocked(err) ? blocked('Word') : new Error(stderr.includes('NOWORD') ? 'PDF için bu bilgisayarda Word kurulu olmalı.' : 'Word dosyayı PDF’e çeviremedi. Dosyayı Word’de açıp kontrol et.'));
         },
       );
     });

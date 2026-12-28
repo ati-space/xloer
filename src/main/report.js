@@ -5,6 +5,7 @@
 // Nothing is made up: what the project does not say stands in the draft as a
 // yellow [gap], and results are only what was written for the test.
 
+import { fillValues, standardEn, valueEn } from '../shared/test-values.js';
 import { DRAFT_MARK, REPORT_FIELDS, folderSafe, reportLang } from '../shared/projects.js';
 import { dayText, instrumentName } from '../shared/instruments.js';
 import { all, escapeXml, kid, kids, parseXml, unescapeXml, writeXml } from '../shared/xml.js';
@@ -184,13 +185,16 @@ const LABELS = [
 
 const unique = (list) => [...new Set(list.filter(Boolean))];
 
+const standardOf = (test, lang) => (lang === 'en' ? standardEn(test.standard) : test.standard) || '[Test standardı]';
+const durationOf = (test, lang) => (lang === 'en' ? valueEn(test.duration) : test.duration);
+
 function fieldValues(project, lang) {
   const out = {};
   for (const f of REPORT_FIELDS) out[f.key] = project.info[f.key] || (f.must ? `[${f.label}]` : '-');
   const names = project.tests.map((t) => (lang === 'en' ? t.nameEn || `[${t.name}]` : t.name));
-  const std = (t) => t.standard || '[Test standardı]';
+  const std = (t) => standardOf(t, lang);
   out.testName = names.join(', ') || '[Test adı]';
-  out.duration = project.tests.map((t, i) => `${names[i]} / ${t.duration || '[Test süresi]'}`).join('\n') || '[Test süresi]';
+  out.duration = project.tests.map((t, i) => `${names[i]} / ${durationOf(t, lang) || '[Test süresi]'}`).join('\n') || '[Test süresi]';
   out.standard = unique(project.tests.map(std)).join('\n') || '[Test standardı]';
   out.performed = project.tests.map((t, i) => `${names[i]} / ${std(t)}`).join('\n') || '[Gerçekleşen test]';
   out.decision = WORDS[lang].decision;
@@ -429,7 +433,7 @@ export async function buildReport({ template, project, instruments, files, pathO
     if (n) testBody.push(pageBreak());
     const en = test.nameEn ? upper(test.nameEn, 'en') : `[${test.name}]`;
     testBody.push(setText(clone(sTitle), both ? `${upper(test.name, 'tr')} / ${en}` : lang === 'en' ? en : upper(test.name, 'tr'), gaps));
-    const fill = (t) => t.replace(/\{standart\}/g, test.standard || '[Test standardı]').replace(/\{süre\}/g, test.duration || '[Test süresi]').replace(/\{no\}/g, no);
+    const fill = (t) => fillValues(t, test, lang).replace(/\{standart\}/g, standardOf(test, lang)).replace(/\{süre\}/g, durationOf(test, lang) || '[Test süresi]').replace(/\{no\}/g, no);
     const procedure = fill(lang === 'en' ? test.procedureEn : test.procedure);
     testBody.push(clone(heads[0]), ...(procedure ? paragraphs(procedure, gaps) : [para('[Test prosedürü yazılmadı]', gaps)]));
     const profile = await pictures(test, 'profil');
@@ -466,7 +470,7 @@ export async function buildReport({ template, project, instruments, files, pathO
   // ---- 6. results: only what was written for each test
   const results = project.tests.flatMap((t) => {
     const title = lang === 'en' ? upper(t.nameEn || `[${t.name}]`, 'en') : upper(t.name, 'tr');
-    const text = (lang === 'en' ? t.resultEn : t.result).replace(/\{standart\}/g, t.standard || '[Test standardı]');
+    const text = (lang === 'en' ? t.resultEn : t.result).replace(/\{standart\}/g, standardOf(t, lang));
     if (!text) warnings.push(`Sonuç yazılmadı: ${t.name}`);
     return [para(title, gaps, { bold: true, before: 160, keep: true }), ...(text ? paragraphs(text, gaps) : [para('[Test sonucu yazılmadı]', gaps)])];
   });

@@ -8,9 +8,18 @@ export const PROJECT_SECTIONS = [
   { key: 'fikstur', label: 'Fikstür', path: ['FİKSTÜR'], hint: 'Fikstür çizimlerini ve dosyalarını buraya ekle.' },
   { key: 'data', label: 'Data', path: ['TEST', 'DATA'], hint: 'Test verilerini buraya ekle.' },
   { key: 'foto', label: 'Foto', path: ['TEST', 'FOTO'], hint: 'Test fotoğraflarını buraya ekle.' },
-  { key: 'form', label: 'Formlar', path: ['TEST TAKİP FORMLARI'], hint: '' },
+  // optional: a project is complete without it.
+  { key: 'once', label: 'Test öncesi', path: ['TEST', 'TEST ÖNCESİ BELGELER'], hint: '', optional: true },
+  { key: 'form', label: 'Formlar', path: ['TEST', 'TEST TAKİP FORMLARI'], hint: '' },
   { key: 'rapor', label: 'Rapor', path: ['RAPOR'], hint: 'Bu projenin raporlarını buraya ekle.' },
 ];
+
+// "Alt proje": a project of its own inside another one's folder, for one of its
+// test groups. It has its own data, photos, devices, forms and report; the
+// offer and the fixtures are the main project's.
+const SHARED = ['teklif', 'fikstur'];
+export const sectionsOf = (project) => (project.parent ? PROJECT_SECTIONS.filter((s) => !SHARED.includes(s.key)) : PROJECT_SECTIONS);
+export const partsOf = (projects, id) => projects.filter((p) => p.parent === id);
 
 // The forms filled in by hand for every test, in this order; each is scanned
 // into a PDF named after it in that section's folder.
@@ -23,6 +32,17 @@ export const FORMS = [
 ];
 // The form a file in that folder is, by its name, or null.
 export const formOf = (name) => FORMS.find((f) => name.toLocaleUpperCase('tr').startsWith(f.file)) ?? null;
+// One prepared here in Excel still has to be filled in by hand and signed; the
+// form is there once its scan is.
+// The device list alone needs neither.
+export const isPrepared = (name) => !!formOf(name) && formOf(name).key !== 'cihaz' && /\.xlsx$/i.test(name);
+// The device list Xloer keeps in step with the project's devices.
+export const DEVICE_FILE = 'CİHAZ LİSTESİ (OTOMATİK)';
+// The filled-in forms in one PDF, as they go to M-Files.
+export const JOINED_FILE = 'TEST FORMLARI';
+export const isJoined = (name) => new RegExp(`^${JOINED_FILE} - .*\\.pdf$`, 'i').test(name);
+export const PRINT_FILE = 'YAZDIRILACAK BELGELER.pdf';
+export const doneFormOf = (name) => (isPrepared(name) ? null : formOf(name));
 
 // Where a project stands; set by hand, and 'done' also by itself.
 export const PROJECT_STATUSES = [
@@ -83,6 +103,8 @@ export const TEMPLATES_FOLDER = 'RAPOR ŞABLONLARI';
 export const TEXTS_FILE = 'TEST METİNLERİ.json';
 // The laboratory's device list there; read when there are no devices yet.
 export const INSTRUMENTS_FILE = 'CİHAZLAR.xlsx';
+// The empty Excel forms there: the follow-up form and the machines' checklists.
+export const FORMS_FOLDER = 'FORMLAR';
 export const TEMPLATE_PARTS = [
   { key: 'sablon', label: 'Şablon', folder: 'ŞABLON', hint: 'Bu türün boş rapor şablonunu buraya yükle.' },
   { key: 'ornek', label: 'Örnek raporlar', folder: 'ÖRNEKLER', hint: 'Daha önce hazırlanmış, bitmiş raporları buraya yükle.' },

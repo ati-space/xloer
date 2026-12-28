@@ -130,7 +130,7 @@ export function createInstrumentsView(el) {
   }
 
   async function remove(i) {
-    const used = state.projects.filter((p) => p.instruments.includes(i.id)).length;
+    const used = new Set(state.projects.filter((p) => p.instruments.includes(i.id)).map((p) => p.parent ?? p.id)).size;
     const ok = await confirmModal({ title: 'Cihaz silinsin mi?', message: `“${instrumentName(i)}${i.serial ? ` · ${i.serial}` : ''}” listeden silinir.${used ? ` ${used} projenin cihaz listesinden de çıkar.` : ''} Hazırlanmış raporlar değişmez.`, okLabel: 'Sil', danger: true });
     if (ok) A.run({ type: 'instrument/remove', id: i.id });
   }

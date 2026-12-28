@@ -1,13 +1,14 @@
 // Project folders on disk: making them, copying files in and listing them.
 // Nothing here deletes, moves or overwrites a file.
 
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { FORMS, PROJECT_SECTIONS, REPORT_KINDS, TEMPLATE_PARTS, TEST_GROUPS, TEXTS_FILE, folderSafe, groupOf, isYearPlace, sectionOf } from '../shared/projects.js';
+import { FORMS, PROJECT_SECTIONS, REPORT_KINDS, TEMPLATE_PARTS, TEST_GROUPS, TEXTS_FILE, folderSafe, groupOf, isYearPlace, sectionOf, sectionsOf } from '../shared/projects.js';
 
 // Windows' own files in a folder; not the user's.
-const HIDDEN = /^(desktop\.ini|thumbs\.db|~\$.*|\..*)$/i;
+// Word and Excel leave their own "~WRL3633.tmp" behind when they break off.
+export const HIDDEN = /^(desktop\.ini|thumbs\.db|~\$.*|~.*\.tmp|\..*)$/i;
 
 async function isDir(dir) {
   try {
@@ -21,7 +22,9 @@ async function isDir(dir) {
 export function sectionDir(folder, key, test = null, group = null) {
   const section = sectionOf(key);
   if (!section) throw new Error('Bilinmeyen proje bölümü');
-  const dir = path.join(folder, ...section.path);
+  let dir = path.join(folder, ...section.path);
+  // Until 28.12.2026 the forms had a folder beside TEST; one there stays in use.
+  if (key === 'form' && existsSync(path.join(folder, section.path.at(-1)))) dir = path.join(folder, section.path.at(-1));
   if (!test) return dir;
   const g = group ? groupOf(group) : { section: key, path: [] };
   if (g?.section !== key || folderSafe(test.folder) !== test.folder || !test.folder) throw new Error('Bilinmeyen test bölümü');
@@ -42,6 +45,40 @@ export async function createTestFolders(folder, title, tests) {
   return name;
 }
 
+// Where sub-projects are kept: in the project's RAPOR, so that the project's own
+// folders stay the same few in every project.
+const partsDir = (folder) => sectionDir(folder, 'rapor');
+
+// Makes a sub-project's folder: <project>/RAPOR/<TİTREŞİM>, with its own TEST,
+// RAPOR and forms. As with tests, one already there is taken over unless
+// another sub-project uses it.
+export async function createPartFolder(folder, title, parts) {
+  const base = folderSafe(title).slice(0, 60).trim().toLocaleUpperCase('tr');
+  if (!base) throw new Error('Alt proje adı boş olamaz');
+  if (!(await isDir(folder))) throw new Error('Proje klasörü bulunamadı');
+  const used = new Set(parts.map((p) => path.basename(p.folder).toLocaleUpperCase('tr')));
+  let name = base;
+  for (let n = 2; used.has(name); n++) name = `${base} (${n})`;
+  const dir = path.join(partsDir(folder), name);
+  for (const s of sectionsOf({ parent: true })) if (!s.optional) await fsp.mkdir(sectionDir(dir, s.key), { recursive: true });
+  return dir;
+}
+
+// One made before 28.12.2026 lies beside the project's own folders.
+export const partMisplaced = (folder, part) => path.dirname(part).toLowerCase() === path.resolve(folder).toLowerCase();
+
+// Moves it into RAPOR, whole; its new place. Never over one already there.
+export async function movePartFolder(folder, part) {
+  if (!partMisplaced(folder, part)) return part;
+  const target = path.join(partsDir(folder), path.basename(part));
+  if (await isDir(target)) throw new Error(`RAPOR içinde “${path.basename(part)}” adında bir klasör zaten var`);
+  await fsp.mkdir(partsDir(folder), { recursive: true });
+  await fsp.rename(part, target).catch((err) => {
+    throw ['EBUSY', 'EPERM', 'EACCES'].includes(err.code) ? new Error('Klasör taşınamadı; içinden açık bir dosya varsa kapatıp tekrar dene') : err;
+  });
+  return target;
+}
+
 // Makes the project's folder, named after it, with its subfolders under root.
 export async function createProjectFolder(root, name) {
   if (!folderSafe(name)) throw new Error('Proje adı boş olamaz');
@@ -58,7 +95,7 @@ export async function createProjectFolder(root, name) {
 }
 
 async function ensureSections(folder) {
-  for (const s of PROJECT_SECTIONS) await fsp.mkdir(sectionDir(folder, s.key), { recursive: true });
+  for (const s of PROJECT_SECTIONS) if (!s.optional) await fsp.mkdir(sectionDir(folder, s.key), { recursive: true });
 }
 
 async function listDir(dir) {
@@ -83,15 +120,19 @@ async function listDir(dir) {
   return files.filter(Boolean).sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name, 'tr', { numeric: true }));
 }
 
+export const listForms = (folder) => listDir(sectionDir(folder, 'form'));
+
 // { exists, sections: { teklif: [{ name, dir, size, at }], … }, tests: { <id>: { veri: […], … } } }
-// A test's files are under tests, what lies loose in DATA and FOTO under sections.
-export async function scanProject(folder, tests = []) {
+// A test's files are under tests, what lies loose in DATA and FOTO under
+// sections. parts: the folders of its sub-projects, not listed with its reports.
+export async function scanProject(folder, tests = [], parts = []) {
   const exists = await isDir(folder);
   const sections = {};
   const own = new Set(tests.map((t) => t.folder));
+  const inReports = new Set(parts.filter((d) => path.dirname(d) === sectionDir(folder, 'rapor')).map((d) => path.basename(d)));
   for (const s of PROJECT_SECTIONS) {
     const files = exists ? await listDir(sectionDir(folder, s.key)) : [];
-    sections[s.key] = s.key === 'data' || s.key === 'foto' ? files.filter((f) => !(f.dir && own.has(f.name))) : files;
+    sections[s.key] = s.key === 'data' || s.key === 'foto' ? files.filter((f) => !(f.dir && own.has(f.name))) : s.key === 'rapor' ? files.filter((f) => !(f.dir && inReports.has(f.name))) : files;
   }
   const out = {};
   for (const t of tests) {
@@ -200,10 +241,10 @@ const text = (v) => (typeof v === 'string' ? v.trim() : '');
 
 // The usual texts: { disclaimer: { tr, en }, tests: [{ name, nameEn, standard,
 // duration, procedure, procedureEn, pass, passEn, fail, failEn }] }.
-export async function readTexts(root) {
+export async function readTexts(root, name = TEXTS_FILE) {
   let raw;
   try {
-    raw = await fsp.readFile(path.join(root, TEXTS_FILE), 'utf8');
+    raw = await fsp.readFile(path.join(root, name), 'utf8');
   } catch {
     return { disclaimer: {}, tests: [] };
   }
@@ -211,11 +252,28 @@ export async function readTexts(root) {
   try {
     data = JSON.parse(raw.replace(/^\uFEFF/, ''));
   } catch {
-    throw new Error(`“${TEXTS_FILE}” okunamadı; dosyanın yazımı bozuk.`);
+    throw new Error(`“${name}” okunamadı; dosyanın yazımı bozuk.`);
   }
   const keys = ['name', 'nameEn', 'standard', 'duration', 'procedure', 'procedureEn', 'pass', 'passEn', 'fail', 'failEn'];
   const tests = (Array.isArray(data?.tests) ? data.tests : []).map((t) => Object.fromEntries(keys.map((k) => [k, text(t?.[k])]))).filter((t) => t.name);
   return { disclaimer: { tr: text(data?.disclaimer?.tr), en: text(data?.disclaimer?.en) }, tests };
+}
+
+// Adds the texts of a file to those in use. A test already there keeps its own.
+export async function addTexts(root, file) {
+  const fresh = await readTexts(path.dirname(file), path.basename(file));
+  if (!fresh.tests.length) throw new Error('Bu dosyada test metni bulunamadı');
+  if (!root || !path.isAbsolute(root) || !(await isDir(path.dirname(root)))) throw new Error('Şablon klasörü bulunamadı. Ayarlar › Projeler’den bir klasör seç.');
+  const old = await readTexts(root);
+  const same = (a, b) => a.toLocaleLowerCase('tr') === b.toLocaleLowerCase('tr');
+  const added = fresh.tests.filter((t) => !old.tests.some((x) => same(x.name, t.name)));
+  const next = { disclaimer: { tr: old.disclaimer.tr || fresh.disclaimer.tr, en: old.disclaimer.en || fresh.disclaimer.en }, tests: [...old.tests, ...added] };
+  await fsp.mkdir(root, { recursive: true });
+  const target = path.join(root, TEXTS_FILE);
+  // Whole or not at all.
+  await fsp.writeFile(`${target}.yeni`, JSON.stringify(next, null, 2));
+  await fsp.rename(`${target}.yeni`, target);
+  return { added: added.map((t) => t.name), kept: old.tests.length };
 }
 
 // The templates folder is made on first use, but only in a place that exists.

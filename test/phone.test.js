@@ -71,8 +71,10 @@ test('the phone gets the page and Xloer’s files, and sends only with the key',
   for (const bad of ['/main/main.js', '/renderer/../main/main.js', '/renderer/%2e%2e/main/main.js', '/renderer/..%5cmain%5cmain.js', '/shared/../../package.json', '/renderer/yok.js']) assert.equal(await raw(bad), 404, bad);
   const headers = { 'X-Key': key, 'X-Sizes': '2,3' };
   assert.equal((await get('/api/look'))[0], 403);
+  assert.equal(phone.seen(), 'never');
   assert.equal((await get('/api/look', { headers: { 'X-Key': 'yanlış'.normalize('NFD').replace(/[^a-z]/g, '') } }))[0], 403);
   assert.deepEqual(await get('/api/look?open=p1', { headers }), [200, '{"open":"p1"}']);
+  assert.equal(phone.seen(), 'now');
   assert.equal((await get('/api/projects/p1/forms/kabul', { method: 'POST', body: 'aabbb' }))[0], 403);
   assert.deepEqual(await get('/api/projects/p1/forms/kabul', { method: 'POST', body: 'aabbb', headers }), [200, '{"name":"A.pdf"}']);
   assert.deepEqual(await get('/api/projects/p1/forms/yok', { method: 'POST', body: 'aabbb', headers }), [400, '{"error":"Bilinmeyen form"}']);
@@ -82,6 +84,7 @@ test('the phone gets the page and Xloer’s files, and sends only with the key',
   const again = make();
   await again.resume();
   assert.equal(again.links()[0].url.split('/#')[1], key);
+  assert.equal(again.seen(), 'before');
   await again.stop();
   assert.equal(fs.existsSync(file), false);
 });

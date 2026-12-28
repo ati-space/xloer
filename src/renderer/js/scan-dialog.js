@@ -52,8 +52,9 @@ function turned(page) {
 
 // files: pictures to begin with; without any, the camera opens at once.
 // phone: on the phone's page, where the phone's own camera app takes the picture.
+// direct: there it opens at once; browsers allow that only right after a tap.
 // Returns the pages as JPEG bytes, or null.
-export async function scanDialog({ title, files = [], decode, phone = false }) {
+export async function scanDialog({ title, files = [], decode, phone = false, direct = false }) {
   const pages = [];
   let current = -1;
   let stream = null;
@@ -256,6 +257,7 @@ export async function scanDialog({ title, files = [], decode, phone = false }) {
       draw();
       if (files.length) addFiles(files);
       else if (!phone) openCamera();
+      else if (direct) capture.click();
     },
   });
   closed = true;

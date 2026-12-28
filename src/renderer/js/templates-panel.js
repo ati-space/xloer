@@ -15,7 +15,12 @@ export function mountTemplates(el) {
   async function draw() {
     const r = await api.projects.templates();
     if (!r.ok) toast(r.error, { error: true });
-    el.innerHTML = REPORT_KINDS.map((k) => {
+    const texts = r.texts ?? [];
+    const { forms = [] } = await api.projects.testForms();
+    el.innerHTML = `<div class="prj-tpl tpl-texts"><header><h4>Hazır test metinleri</h4><span class="muted small">${texts.length || ''}</span><span class="flex"></span><button type="button" class="btn small" data-texts>${icon('upload', 14)}Yükle</button></header>
+      <p class="hint">${texts.length ? esc(texts.map((t) => t.name).join(' · ')) : 'Prosedür ve sonuç metinlerinin dosyasını (.json) buraya yükle.'}</p></div>
+      <div class="prj-tpl tpl-texts"><header><h4>Test öncesi formlar</h4><span class="muted small">${forms.length || ''}</span><span class="flex"></span><button type="button" class="btn small" data-forms>${icon('upload', 14)}Yükle</button></header>
+      <p class="hint">${forms.length ? esc(forms.map((f) => f.label).join(' · ')) : 'Boş takip formunu, risk analizini ve kontrol listelerini (.xlsx) birlikte seçip yükle.'}</p></div>` + REPORT_KINDS.map((k) => {
       const kind = r.kinds?.[k.id];
       return `<div class="tpl-kind" data-kind="${k.id}"><b>${esc(k.label)}</b>${TEMPLATE_PARTS.map((x) => {
         const files = kind?.[x.key] ?? [];
@@ -34,6 +39,20 @@ export function mountTemplates(el) {
 
   el.onclick = async (e) => {
     const d = (name) => e.target.closest(`[data-${name}]`)?.dataset[name];
+    if (d('texts') != null) {
+      const r = await api.projects.pickTexts();
+      if (!r.ok) return toast(r.error, { error: true });
+      if (!r.added) return;
+      toast(r.added.length ? `${r.added.length} test metni eklendi: ${r.added.join(', ')}.${r.kept ? ` Var olan ${r.kept} metin değişmedi.` : ''}` : 'Yeni test metni yok; var olanlar değişmedi.', { timeout: 8000 });
+      return draw();
+    }
+    if (d('forms') != null) {
+      const r = await api.projects.pickForms();
+      if (!r.ok) return toast(r.error, { error: true });
+      if (r.added.length) toast(`${r.added.length} form yüklendi.`);
+      if (r.failed.length) toast(`Yüklenemedi: ${r.failed.map((f) => `${f.name} (${f.error})`).join(', ')}`, { error: true, timeout: 9000 });
+      return draw();
+    }
     const kind = d('kind');
     const part = d('part');
     if (!part) return;

@@ -38,8 +38,8 @@ test('a new project makes its folder with the subfolders', async (t) => {
   const root = tempDir(t);
   const first = await createProjectFolder(root, 'Birinci');
   assert.equal(path.basename(first.folder), 'Birinci');
-  for (const sub of ['TEST/DATA', 'TEST/FOTO']) assert.ok(fs.statSync(path.join(first.folder, sub)).isDirectory(), sub);
-  assert.deepEqual(fs.readdirSync(first.folder).sort(), ['FİKSTÜR', 'RAPOR', 'TEKLİF', 'TEST', 'TEST TAKİP FORMLARI'].sort());
+  for (const sub of ['TEST/DATA', 'TEST/FOTO', 'TEST/TEST TAKİP FORMLARI']) assert.ok(fs.statSync(path.join(first.folder, sub)).isDirectory(), sub);
+  assert.deepEqual(fs.readdirSync(first.folder).sort(), ['FİKSTÜR', 'RAPOR', 'TEKLİF', 'TEST']);
   // One already there is never taken over.
   await assert.rejects(createProjectFolder(root, 'Birinci'), /zaten var/);
 });

@@ -41,6 +41,8 @@ test('projects are found under years, customers and loose', async (t) => {
     '2024/P24-0001-0001-ACME Titreşim Testi (TEST240101ACM01REV0)/RAPOR/foto.jpg',
     '2024/P24-0001-0001-ACME Titreşim Testi (TEST240101ACM01REV0)/RAPOR/~$taslak.docx',
     '2024/P24-0001-0001-ACME Titreşim Testi (TEST240101ACM01REV0)/TEKLİF/teklif.pdf',
+    '2024/P24-0001-0001-ACME Titreşim Testi (TEST240101ACM01REV0)/TEST/DATA/veri.pdf',
+    '2024/P24-0001-0001-ACME Titreşim Testi (TEST240101ACM01REV0)/TEST/FOTO/foto.pdf',
     // Tested early in 2025, kept under 2025.
     '2025/ÖRNEK A.Ş/3. P24-0002-0002-ÖRNEK Yağmur Testi/',
     '2025/Kodsuz proje/Teklif/a.pdf',
@@ -53,15 +55,17 @@ test('projects are found under years, customers and loose', async (t) => {
     'Ortak/Formlar/x.docx',
   ]);
   const found = await findProjects(root);
-  const brief = found.map((p) => [p.year, p.name, p.sure, p.reports.length]);
+  const brief = found.map((p) => [p.year, p.name, p.sure, p.reports.length, p.offers.length]);
   assert.deepEqual(brief, [
-    [2026, 'P26-0003-0003-DENEME Şok Testi', true, 1],
-    [2025, 'Evrak', false, 0],
-    [2025, 'Kodsuz proje', true, 1],
-    [2025, 'P24-0002-0002-ÖRNEK Yağmur Testi', true, 0],
-    [2024, 'P24-0001-0001-ACME Titreşim Testi (TEST240101ACM01REV0)', true, 2],
+    [2026, 'P26-0003-0003-DENEME Şok Testi', true, 1, 1],
+    [2025, 'Evrak', false, 0, 0],
+    [2025, 'Kodsuz proje', true, 1, 1],
+    [2025, 'P24-0002-0002-ÖRNEK Yağmur Testi', true, 0, 0],
+    [2024, 'P24-0001-0001-ACME Titreşim Testi (TEST240101ACM01REV0)', true, 2, 1],
   ]);
   assert.ok(found.at(-1).reports.includes(path.join('RAPOR', 'eski', 'taslak.docx')));
+  // Data and photos are never taken.
+  assert.ok(!found.some((p) => [...p.reports, ...p.offers].some((f) => /veri|foto/.test(f))));
   // One year's folder chosen on its own.
   const one = await findProjects(path.join(root, '2025'));
   assert.deepEqual(one.map((p) => p.year), [2025, 2025, 2025]);
@@ -71,7 +75,7 @@ test('found projects are taken over once and tied to their invoice', () => {
   const s = emptyState();
   dispatch(s, { type: 'invoice/create', code: 'P20-0001-0001', title: 'ACME Titreşim Testi' });
   const items = [
-    { folder: 'C:\\P\\2020\\P20-0001-0001-ACME Titreşim Testi', name: 'P20-0001-0001-ACME Titreşim Testi', year: 2020, at: Date.UTC(2021, 1, 1), reports: ['RAPOR\\a.pdf', '..\\..\\gizli.pdf', 'C:\\x.pdf', 'RAPOR\\a.exe'] },
+    { folder: 'C:\\P\\2020\\P20-0001-0001-ACME Titreşim Testi', name: 'P20-0001-0001-ACME Titreşim Testi', year: 2020, at: Date.UTC(2021, 1, 1), reports: ['RAPOR\\a.pdf', '..\\..\\gizli.pdf', 'C:\\x.pdf', 'RAPOR\\a.exe'], offers: ['TEKLİF\\t.pdf', '..\\t.pdf'] },
     { folder: 'C:\\P\\2020\\Raporsuz', name: 'Raporsuz', year: 2020, at: Date.UTC(2020, 1, 1), reports: [] },
     { folder: `C:\\P\\${new Date().getFullYear()}\\Yeni`, name: 'Yeni', year: new Date().getFullYear(), at: Date.now(), reports: [] },
   ];
@@ -79,6 +83,7 @@ test('found projects are taken over once and tied to their invoice', () => {
   assert.deepEqual([r.added.length, r.updated, r.linked], [3, 0, 1]);
   const [a, b, c] = normalizeState(JSON.parse(JSON.stringify(s))).projects;
   assert.deepEqual([a.status, a.archived, a.reports, projectYear(a), a.invoiceId], ['done', true, ['RAPOR\\a.pdf'], 2020, s.invoices[0].id]);
+  assert.deepEqual(a.offers, ['TEKLİF\\t.pdf']);
   assert.deepEqual([b.status, b.archived, c.status, c.archived], ['done', true, 'active', false]);
   // Again, written otherwise: nothing doubled, reports read anew, notes kept.
   dispatch(s, { type: 'project/update', id: a.id, patch: { notes: 'not' } });

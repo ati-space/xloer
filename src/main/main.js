@@ -5,6 +5,7 @@
 
 import { app, BrowserWindow, ClipboardItem, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from 'electron';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -14,20 +15,26 @@ import { seedState } from '../shared/seed.js';
 import { parseTasksCsv } from '../shared/tasks-csv.js';
 import { createStorage } from './storage.js';
 import { createFastShot } from './fastshot.js';
-import { addFiles, addForms, addTemplates, createProjectFolder, createTestFolders, makeTemplateDir, newestTemplate, readTexts, scanProject, scanTemplates, sectionDir, sectionFile, templateFile, writeForm, writeNew } from './projects.js';
+import { addFiles, addForms, addTemplates, addTexts, createPartFolder, createProjectFolder, createTestFolders, listForms, makeTemplateDir, movePartFolder, newestTemplate, partMisplaced, readTexts, scanProject, scanTemplates, sectionDir, sectionFile, templateFile, writeForm, writeNew } from './projects.js';
 import { buildReport, reportFileName } from './report.js';
 import { loadPicture, photoDay } from './pictures.js';
 import { findProjects } from './archive.js';
 import { writeZip } from './zip.js';
-import { placeThere, sendFolder } from './transfer.js';
+import { clearSent, placeThere, planSend, sendFolder } from './transfer.js';
+import { addTestForms, fillTestForm, formsToPdf, listTestForms, readParams, readRiskForm, seedTestForms, writeParams } from './test-forms.js';
+import { mergePdfs } from './pdf-merge.js';
+import { onceName, paramsText } from '../shared/test-forms.js';
+import { RISK, riskJob, riskKnown } from '../shared/risk-form.js';
+import { askMfiles } from './mfiles.js';
+import { MF_CLASS, MF_FIELDS, MF_REPORT, MF_TITLE, MF_TYPE, factsFrom, valueOf } from '../shared/mfiles.js';
 import { wordToPdf } from './word.js';
 import { createPhone } from './phone.js';
 import { makePdf } from '../shared/pdf.js';
-import { knownCustomers, reportInfo } from '../shared/project-facts.js';
+import { forReport, knownCustomers, projectCustomer, reportInfo, titleFacts } from '../shared/project-facts.js';
 import { readWorkbook } from '../shared/xlsx.js';
 import { parseInstrumentWorkbook } from '../shared/instruments.js';
 import { invoiceWorkbookParts } from '../shared/invoice-export.js';
-import { INSTRUMENTS_FILE, REPORT_KINDS, TEMPLATES_FOLDER, TEST_GROUPS, folderSafe, formOf, groupOf, projectYear, sectionOf } from '../shared/projects.js';
+import { DEVICE_FILE, FORMS, FORMS_FOLDER, INSTRUMENTS_FILE, JOINED_FILE, PRINT_FILE, REPORT_KINDS, TEMPLATES_FOLDER, TEST_GROUPS, doneFormOf, folderSafe, groupOf, partsOf, projectYear, sectionOf } from '../shared/projects.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -53,6 +60,8 @@ let fastshot = null;
 let phone = null;
 // The form the computer wants photographed right now: { id, form, at }.
 let phoneFocus = null;
+// The project open on this computer, shown on the phone by itself.
+let phoneCurrent = null;
 let quitting = false;
 // What the main window should show once it has loaded: {type:'task', id} or {type:'update'}.
 let pendingNav = null;
@@ -752,7 +761,7 @@ function registerProjectIpc() {
       try {
         return { ok: true, ...(await fn(arg, BrowserWindow.fromWebContents(e.sender))) };
       } catch (err) {
-        return { ok: false, error: err.message };
+        return { ok: false, error: err.message, code: err.code };
       }
     });
   const mustProject = (id) => {
@@ -791,7 +800,7 @@ function registerProjectIpc() {
   });
   handle('project:open-report', async ({ id, file }) => {
     const p = mustProject(id);
-    if (!p.reports.includes(file)) throw new Error('Rapor bulunamadı');
+    if (![...p.reports, ...p.offers].includes(file)) throw new Error('Dosya bulunamadı');
     await openPath(path.join(p.folder, file));
   });
 
@@ -800,15 +809,251 @@ function registerProjectIpc() {
     return { id: apply({ type: 'project/create', name, customer, folder }), folder };
   });
 
+  handle('project:add-part', async ({ id, name }) => {
+    const p = mustProject(id);
+    if (p.parent) throw new Error('Alt projenin alt projesi olmaz');
+    const folder = await createPartFolder(p.folder, name, partsOf(state.projects, id));
+    return { id: apply({ type: 'project/add-part', id, name, folder }), folder };
+  });
+
   const mustTest = (p, testId) => {
     const t = testId ? p.tests.find((x) => x.id === testId) : null;
     if (testId && !t) throw new Error('Test bulunamadı');
     return t;
   };
 
-  handle('project:scan', (id) => {
+  handle('project:scan', async (id) => {
     const p = mustProject(id);
-    return scanProject(p.folder, p.tests);
+    const parts = partsOf(state.projects, id).map((x) => x.folder);
+    return { ...(await scanProject(p.folder, p.tests, parts)), misplaced: !!p.parent && partMisplaced(mustProject(p.parent).folder, p.folder) };
+  });
+
+  handle('project:move-part', async (id) => {
+    const p = mustProject(id);
+    const folder = await movePartFolder(mustProject(p.parent).folder, p.folder);
+    apply({ type: 'project/update', id, patch: { folder } });
+    return { folder };
+  });
+
+  // The Excel forms to fill in before a test: which there are, and making them.
+  const blankForms = async () => {
+    const root = templatesRoot();
+    if (root) await seedTestForms(root, process.resourcesPath).catch((err) => console.error('forms', err));
+    return listTestForms(root);
+  };
+  // params: the usual control text; risk: what the risk analysis asks for.
+  handle('project:test-forms', async () => {
+    const forms = await blankForms();
+    const f = forms.find((x) => x.id === RISK.id);
+    return { forms, params: await readParams(templatesRoot()), risk: f ? await readRiskForm(await readForm(f)) : null };
+  });
+  handle('project:save-params', async (text) => {
+    const root = templatesRoot();
+    if (!root) throw new Error('Şablon klasörü bulunamadı. Ayarlar › Projeler’den bir klasör seç.');
+    await writeParams(root, String(text));
+    keepTemplatesRoot(root);
+  });
+  handle('project:reveal', async ({ id, section, name }) => {
+    const file = sectionFile(mustProject(id).folder, section, name);
+    await fs.promises.access(file);
+    shell.showItemInFolder(file);
+  });
+  const formFacts = (p) => {
+    const home = forReport(p, state.projects);
+    return {
+      code: titleFacts(home.name).code || home.name,
+      title: home.name,
+      customer: projectCustomer(p.parent ? mustProject(p.parent) : p, customers()),
+      engineer: state.settings.engineer,
+      instruments: p.instruments.map((x) => state.instruments.find((i) => i.id === x)).filter(Boolean),
+    };
+  };
+  const readForm = (f) => fs.promises.readFile(path.join(templatesRoot(), FORMS_FOLDER, f.name));
+  // Written over the one of before, which goes to the Recycle Bin if the user
+  // may have changed it since.
+  const written = new Map();
+  const putForm = async (file, bytes) => {
+    const old = await fs.promises.readFile(file).catch(() => null);
+    if (old && !old.equals(bytes) && written.get(file) !== hash(old)) await shell.trashItem(file);
+    await fs.promises.writeFile(file, bytes).catch((err) => {
+      throw new Error(['EBUSY', 'EPERM', 'EACCES'].includes(err.code) ? `“${path.basename(file)}” şu an açık; kapatıp tekrar dene.` : err.message);
+    });
+    written.set(file, hash(bytes));
+  };
+  const hash = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  // want: [{ form, testId }]; testId for the follow-up form of each test. Made
+  // in their own folder, and all of them in one PDF to print.
+  handle('project:make-forms', async ({ id, want, engineer }) => {
+    const p = mustProject(id);
+    const forms = await blankForms();
+    if (!(await scanProject(p.folder)).exists) throw new Error('Proje klasörü bulunamadı');
+    if (engineer !== undefined && engineer !== state.settings.engineer) apply({ type: 'settings/update', patch: { engineer } });
+    const dir = sectionDir(p.folder, 'once');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const facts = { ...formFacts(p), paper: true };
+    const usual = await readParams(templatesRoot());
+    const made = [];
+    for (const { form, testId } of want) {
+      const f = forms.find((x) => x.id === form);
+      if (!f) throw new Error('Form şablonu bulunamadı');
+      const t = mustTest(p, testId);
+      const bytes = await readForm(f);
+      const own = p.once[`${form}|${testId ?? ''}`] ?? {};
+      const more =
+        form === RISK.id
+          ? { risk: { ...riskKnown(await readRiskForm(bytes), riskJob(p, { ...facts, today: todayStr() })), ...p.risk } }
+          : { test: { ...t, ...own }, params: own.params ?? paramsText(usual, t) };
+      const r = await fillTestForm(bytes, { ...facts, ...more });
+      const name = `${onceName(f, t && folderSafe(t.name))}.xlsx`;
+      await putForm(path.join(dir, name), r.bytes);
+      made.push(name);
+    }
+    try {
+      await formsToPdf(made.map((n) => path.join(dir, n)), path.join(dir, PRINT_FILE));
+      return { made, pdf: PRINT_FILE };
+    } catch (err) {
+      return { made, pdfError: err.message };
+    }
+  });
+  // The device list in Excel among the filled-in forms, as many sheets as needed.
+  const syncDevices = async (p) => {
+    const f = (await blankForms()).find((x) => x.id === 'cihaz');
+    if (!f) return { none: true };
+    if (!(await scanProject(p.folder)).exists) return { none: true };
+    const dir = sectionDir(p.folder, 'form');
+    const facts = formFacts(p);
+    const names = [];
+    for (let rest = facts.instruments; rest.length; ) {
+      const r = await fillTestForm(await readForm(f), { ...facts, instruments: rest });
+      if (r.left >= rest.length) break;
+      names.push(`${DEVICE_FILE}${names.length ? ` ${names.length + 1}` : ''}.xlsx`);
+      await fs.promises.mkdir(dir, { recursive: true });
+      await putForm(path.join(dir, names.at(-1)), r.bytes);
+      rest = r.left ? rest.slice(-r.left) : [];
+    }
+    for (const x of await listForms(p.folder)) if (x.name.startsWith(DEVICE_FILE) && !names.includes(x.name)) await shell.trashItem(path.join(dir, x.name));
+    return { names };
+  };
+  handle('project:device-list', (id) => syncDevices(mustProject(id)));
+  // The filled-in forms chosen, in that order, in one PDF: { name, pages }.
+  handle('project:join-forms', async ({ id, names }) => {
+    const p = mustProject(id);
+    if (!names?.length) throw new Error('Birleştirilecek belge seçilmedi');
+    const work = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'xloer-pdf-'));
+    try {
+      const parts = [];
+      for (const [i, name] of names.entries()) {
+        const file = sectionFile(p.folder, 'form', name);
+        const pdf = path.join(work, `${i}.pdf`);
+        try {
+          if (/\.pdf$/i.test(name)) parts.push(await fs.promises.readFile(file));
+          else if (/\.xlsx$/i.test(name)) {
+            await formsToPdf([file], pdf);
+            parts.push(await fs.promises.readFile(pdf));
+          } else if (/\.docx?$/i.test(name)) {
+            await wordToPdf(file, pdf);
+            parts.push(await fs.promises.readFile(pdf));
+          } else if (/\.(jpe?g|png)$/i.test(name)) {
+            const image = nativeImage.createFromPath(file);
+            if (image.isEmpty()) throw new Error('resim açılamadı');
+            parts.push(Buffer.from(makePdf([image.toJPEG(88)])));
+          } else throw new Error('bu dosya türü PDF’e çevrilemiyor');
+          // Each is tried alone, so that a bad one is told by its name.
+          mergePdfs([parts.at(-1)]);
+        } catch (err) {
+          throw new Error(`${name}: ${err.message}`);
+        }
+      }
+      const { bytes, pages } = mergePdfs(parts);
+      const { code } = formFacts(p);
+      const name = `${JOINED_FILE} - ${folderSafe(code)}${p.parent ? ` - ${folderSafe(p.name)}` : ''}.pdf`;
+      await putForm(path.join(sectionDir(p.folder, 'form'), name), bytes);
+      return { name, pages };
+    } finally {
+      await fs.promises.rm(work, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+  handle('template:pick-forms', async (_arg, win) => {
+    const root = templatesRoot();
+    if (!root) throw new Error('Şablon klasörü bulunamadı. Ayarlar › Projeler’den bir klasör seç.');
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Takip formunu, risk analizini ve kontrol listelerini seç', filters: [{ name: 'Excel formları', extensions: ['xlsx'] }], properties: ['openFile', 'multiSelections'] });
+    if (canceled) return { added: [], failed: [] };
+    const r = await addTestForms(root, filePaths);
+    keepTemplatesRoot(root);
+    return r;
+  });
+
+  // ---- M-Files
+  const mf = (op, more = {}, wait) => askMfiles({ op, vault: state.settings.mfilesVault, type: MF_TYPE, home: MF_CLASS, title: MF_TITLE, link: 'İlgili Proje', ...more }, { wait });
+  // One window of M-Files at a time.
+  let mfOpen = false;
+  const withWindow = async (fn) => {
+    if (mfOpen) throw new Error('M-Files penceresi zaten açık; önce onu tamamla ya da kapat');
+    mfOpen = true;
+    try {
+      return await fn();
+    } finally {
+      mfOpen = false;
+    }
+  };
+  const HOUR = 3600000;
+  const cardOf = ({ id, url, props }) => ({ id, url, at: Date.now(), props: props.map(({ name, value }) => ({ name, value })) });
+  handle('mfiles:state', () => mf('state'));
+  // Opens M-Files' own window; { cancelled } or { card, title, missing }.
+  handle('mfiles:new', async (values) => {
+    const known = MF_FIELDS.flatMap((f) => (typeof values?.[f.name] === 'string' && values[f.name].trim() ? [{ name: f.name, value: values[f.name].trim() }] : []));
+    const r = await withWindow(() => mf('new', { values: known }, HOUR));
+    return r.cancelled ? r : { card: cardOf(r), title: valueOf(r.props, MF_TITLE), missing: r.missing };
+  });
+  const codeIn = (name) => {
+    const { code } = titleFacts(name);
+    if (!code) throw new Error('Proje kodu bulunamadı; kod “P26-” gibi başlamalı');
+    return code;
+  };
+  handle('mfiles:find', async (text) => {
+    const r = await mf('read', { code: codeIn(text) }, 120000);
+    return { card: cardOf(r), title: valueOf(r.props, MF_TITLE) };
+  });
+  handle('mfiles:load', async (id) => {
+    const p = mustProject(id);
+    const card = cardOf(await mf('read', { code: codeIn(p.name) }, 120000));
+    const { customer, info } = factsFrom(card.props);
+    apply({ type: 'project/update', id, patch: { mfiles: card, ...(customer && { customer }), info } });
+    return { card };
+  });
+  // Uploads a report by M-Files' own window; its number comes back from there.
+  handle('mfiles:report', async ({ id, name, kind }) => {
+    const p = mustProject(id);
+    const { cls, no } = MF_REPORT[kind] ?? {};
+    if (!cls) throw new Error('Önce bir rapor türü seç');
+    const file = sectionFile(p.folder, 'rapor', name);
+    await fs.promises.access(file);
+    const code = codeIn((p.parent ? mustProject(p.parent) : p).name);
+    const r = await withWindow(() => mf('report', { code, class: cls, file, values: [{ name: 'Hazırlama Tarihi', value: todayStr() }] }, HOUR));
+    if (r.cancelled) return r;
+    const number = valueOf(r.props, no) || valueOf(r.props, 'Rapor No');
+    if (number) apply({ type: 'project/update', id, patch: { info: { reportNo: number } } });
+    apply({ type: 'project/sent', id, place: 'mfiles', folder: '' });
+    return { number };
+  });
+  // The forms' PDF. Its class is the user's to choose in M-Files' window; the
+  // one chosen last is offered next time.
+  handle('mfiles:forms', async ({ id, name }) => {
+    const p = mustProject(id);
+    const file = sectionFile(p.folder, 'form', name);
+    await fs.promises.access(file);
+    const code = codeIn((p.parent ? mustProject(p.parent) : p).name);
+    const r = await withWindow(() => mf('document', { code, class: state.settings.mfilesFormClass, like: 'Rapor', file, values: [{ name: 'Hazırlama Tarihi', value: todayStr() }] }, HOUR));
+    if (r.cancelled) return r;
+    const cls = r.props.find((x) => x.id === 100)?.value;
+    if (cls && cls !== state.settings.mfilesFormClass) apply({ type: 'settings/update', patch: { mfilesFormClass: cls } });
+    apply({ type: 'project/sent', id, place: 'forms', folder: '' });
+    return { cls };
+  });
+  handle('mfiles:open', async (id) => {
+    const { mfiles } = mustProject(id);
+    if (!mfiles?.url) throw new Error('Önce bilgileri M-Files’tan yükle');
+    await shell.openExternal(mfiles.url);
   });
 
   handle('project:add-test', async ({ id, test }) => {
@@ -874,26 +1119,41 @@ function registerProjectIpc() {
     src: path.join(here, '..'),
     host: process.env.XLOER_PHONE_HOST || null,
     look: async (open) => {
-      const p = state.projects.find((x) => x.id === open);
-      const files = p ? (await scanProject(p.folder)).sections.form : [];
+      // What was asked for on the computer waits for the phone a few minutes.
+      const focus = phoneFocus && Date.now() - phoneFocus.at < 180000 ? phoneFocus : null;
+      const top = (id) => {
+        const p = state.projects.find((x) => x.id === id);
+        return p?.parent ?? p?.id;
+      };
+      const near = new Set([open, phoneCurrent, focus?.id].map(top).filter(Boolean));
+      const forms = {};
+      for (const p of state.projects.filter((x) => near.has(x.parent ?? x.id))) {
+        forms[p.id] = [...new Set((await listForms(p.folder)).map((f) => doneFormOf(f.name)?.key).filter(Boolean))];
+      }
       return {
         theme: state.settings.theme,
         palette: state.settings.palette,
-        focus: phoneFocus,
+        focus,
+        current: near.has(top(phoneCurrent)) ? phoneCurrent : null,
         projects: state.projects
-          .filter((x) => x.status !== 'cancelled')
-          .map((x) => ({ id: x.id, name: x.name, year: projectYear(x), at: x.createdAt }))
+          .filter((x) => !x.parent && x.status !== 'cancelled')
+          .map((x) => ({ id: x.id, name: x.name, year: projectYear(x), at: x.createdAt, parts: partsOf(state.projects, x.id).filter((q) => q.status !== 'cancelled').map((q) => ({ id: q.id, name: q.name })) }))
           .sort((a, b) => b.year - a.year || b.at - a.at),
-        forms: p ? { id: p.id, has: [...new Set(files.map((f) => formOf(f.name)?.key).filter(Boolean))] } : null,
+        forms,
       };
     },
     save: async (id, form, pages) => {
       const name = await writeForm(mustProject(id).folder, form, makePdf(pages));
+      if (phoneFocus?.id === id && phoneFocus.form === form) phoneFocus = null;
       sendAll('phone:saved', { id, form, name });
       return name;
     },
   });
-  const phoneState = () => ({ on: phone.on(), links: phone.links() });
+  const phoneState = () => ({ on: phone.on(), seen: phone.seen(), links: phone.links() });
+  handle('phone:state', phoneState);
+  handle('phone:current', (id) => {
+    phoneCurrent = typeof id === 'string' ? id : null;
+  });
   handle('phone:focus', (at) => {
     phoneFocus = at ? { id: mustProject(at.id).id, form: at.form, at: Date.now() } : null;
     return phoneState();
@@ -926,29 +1186,58 @@ function registerProjectIpc() {
     return { name: pdf };
   });
 
-  // Copies the project to the server and M-Files, whichever are chosen.
+  // Copies the project to the server and M-Files' folder, whichever are chosen:
+  // first what would happen, for the user to decide, then the copying.
   const sentFile = () => path.join(app.getPath('userData'), 'aktarim.json');
   let sending = false;
-  handle('project:send', async (id) => {
-    const p = mustProject(id);
-    const places = [['Sunucu', state.settings.serverDir], ['M-Files', state.settings.mfilesDir]].filter(([, dir]) => dir);
+  const placesToSend = () => {
+    const places = [['server', 'Sunucu', state.settings.serverDir], ['mfiles', 'M-Files klasörü', state.settings.mfilesDir]].filter(([, , dir]) => dir);
     if (!places.length) throw new Error('Önce Ayarlar › Projeler’den sunucu klasörünü seç');
+    return places;
+  };
+  const readSent = () => fs.promises.readFile(sentFile(), 'utf8').then(JSON.parse).catch(() => ({}));
+  handle('project:send-plan', async (id) => {
+    const p = mustProject(id);
+    if (!(await scanProject(p.folder)).exists) throw new Error('Proje klasörü bulunamadı');
+    const sent = await readSent();
+    const plans = [];
+    for (const [key, label, dir] of placesToSend()) {
+      try {
+        const to = await placeThere(dir, p);
+        plans.push({ key, label, folder: to, ...(await planSend(p.folder, to, sent[to])) });
+      } catch (err) {
+        plans.push({ key, label, error: err.message });
+      }
+    }
+    return { plans };
+  });
+  // folders: { <place>: folder } as shown in the plan; decide: { <place>: {
+  // <file>: choice } }; clear: take data and photos off this computer after.
+  handle('project:send', async ({ id, folders = {}, decide = {}, clear = false }) => {
+    const p = mustProject(id);
     if (sending) throw new Error('Bir aktarma sürüyor; bitmesini bekle');
     if (!(await scanProject(p.folder)).exists) throw new Error('Proje klasörü bulunamadı');
     sending = true;
     try {
-      let sent = {};
-      try {
-        sent = JSON.parse(await fs.promises.readFile(sentFile(), 'utf8'));
-      } catch {}
+      const sent = await readSent();
       const results = [];
-      for (const [label, dir] of places) {
+      for (const [key, label, dir] of placesToSend().filter(([k]) => folders[k])) {
         try {
           const to = await placeThere(dir, p);
+          if (to !== folders[key]) throw new Error('Hedef klasör bu arada değişti; aktarmayı yeniden başlat');
           sent[to] ??= {};
-          results.push({ label, folder: to, ...(await sendFolder(p.folder, to, sent[to])) });
+          const r = await sendFolder(p.folder, to, sent[to], decide[key]);
+          const done = !r.failed.length && !r.conflicts.length;
+          if (done) apply({ type: 'project/sent', id, place: key, folder: to });
+          results.push({ key, label, folder: to, ...r });
+          if (done && clear && key === 'server') {
+            const inside = [p, ...partsOf(state.projects, id)].flatMap((x) => ['data', 'foto'].map((s) => path.relative(p.folder, sectionDir(x.folder, s)))).filter((d) => d && !d.startsWith('..') && !path.isAbsolute(d));
+            const cleared = await clearSent(p.folder, to, inside, (file) => shell.trashItem(file));
+            if (cleared.count) apply({ type: 'project/sent', id, cleared: true });
+            results.at(-1).cleared = cleared;
+          }
         } catch (err) {
-          results.push({ label, error: err.message });
+          results.push({ key, label, error: err.message });
         }
       }
       await fs.promises.writeFile(sentFile(), JSON.stringify(sent));
@@ -957,28 +1246,40 @@ function registerProjectIpc() {
       sending = false;
     }
   });
+  handle('project:open-server', async (id) => {
+    const p = mustProject(id);
+    const { folder } = (p.parent ? mustProject(p.parent) : p).sent.server ?? {};
+    if (!folder) throw new Error('Bu proje sunucuya aktarılmadı');
+    await openPath(folder);
+  });
 
   // Fills in the kind's Word template: a draft, in the project's RAPOR folder.
-  handle('project:report', async (id) => {
+  // parts: its sub-projects that go into the same report.
+  handle('project:report', async ({ id, parts = [] }) => {
     const p = mustProject(id);
+    const joined = partsOf(state.projects, id).filter((x) => parts.includes(x.id));
+    const all = [p, ...joined];
     const kind = REPORT_KINDS.find((k) => k.id === p.report);
     if (!kind) throw new Error('Önce bir rapor türü seç');
     const template = await newestTemplate(templatesRoot(), kind.id);
     if (!template) throw new Error(`“${kind.label}” için Word şablonu (.docx) yok. Ayarlar › Rapor şablonları’ndan yükle.`);
-    const scan = await scanProject(p.folder, p.tests);
-    if (!scan.exists) throw new Error('Proje klasörü bulunamadı');
+    const scans = await Promise.all(all.map((x) => scanProject(x.folder, x.tests)));
+    if (scans.some((s) => !s.exists)) throw new Error('Proje klasörü bulunamadı');
+    const spans = (await Promise.all(all.map(testDays))).map((d) => d.all).filter(Boolean).flat().sort();
+    const project = forReport(p, state.projects, joined);
+    const folderOf = (test) => all.find((x) => x.tests.some((t) => t.id === test.id)).folder;
     const { bytes, gaps, warnings } = await buildReport({
       template: await fs.promises.readFile(template),
-      project: { ...p, info: reportInfo(p, (await testDays(p)).all, customers()) },
-      instruments: p.instruments.map((x) => state.instruments.find((i) => i.id === x)).filter(Boolean),
-      files: scan.tests,
-      pathOf: (test, group, name) => sectionFile(p.folder, groupOf(group).section, name, test, group),
+      project: { ...project, info: reportInfo(project, spans.length ? [spans[0], spans.at(-1)] : null, customers()) },
+      instruments: project.instruments.map((x) => state.instruments.find((i) => i.id === x)).filter(Boolean),
+      files: Object.assign({}, ...scans.map((s) => s.tests)),
+      pathOf: (test, group, name) => sectionFile(folderOf(test), groupOf(group).section, name, test, group),
       loadPicture,
       disclaimer: (await readTexts(templatesRoot())).disclaimer,
     });
     const dir = sectionDir(p.folder, 'rapor');
     await fs.promises.mkdir(dir, { recursive: true });
-    return { name: await writeNew(dir, reportFileName(p, kind), bytes), gaps, warnings };
+    return { name: await writeNew(dir, reportFileName(p.parent ? { ...p, name: [titleFacts(project.name).code, p.name].filter(Boolean).join(' ') } : p, kind), bytes), gaps, warnings };
   });
 
   // Next to the projects unless chosen in Ayarlar. Kept in the settings from
@@ -988,6 +1289,15 @@ function registerProjectIpc() {
   };
 
   handle('template:scan', async () => ({ kinds: await scanTemplates(templatesRoot()), texts: (await readTexts(templatesRoot())).tests }));
+
+  handle('template:pick-texts', async (_arg, win) => {
+    const root = templatesRoot();
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Hazır test metinlerini seç', filters: [{ name: 'Test metinleri', extensions: ['json'] }], properties: ['openFile'] });
+    if (canceled) return { added: null };
+    const r = await addTexts(root, filePaths[0]);
+    keepTemplatesRoot(root);
+    return r;
+  });
 
   handle('template:pick-files', async ({ kind, part }, win) => {
     const root = templatesRoot();

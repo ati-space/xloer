@@ -12,6 +12,8 @@ import path from 'node:path';
 const PORT = 47826;
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_PAGES = 60;
+// The page asks every three seconds while it is on the phone's screen.
+const SEEN_MS = 8000;
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 // Networks inside this computer; no phone is on them.
 const INNER = /vethernet|vmware|virtualbox|hyper-v|wsl|docker|tailscale|zerotier|bluetooth|loopback/i;
@@ -38,6 +40,7 @@ export function splitPages(body, sizes) {
 export function createPhone({ file, src, look, save, host = null }) {
   let kept = null;
   let server = null;
+  let seenAt = 0;
 
   const same = (given) => {
     const hash = (s) => createHash('sha256').update(String(s)).digest();
@@ -53,6 +56,12 @@ export function createPhone({ file, src, look, save, host = null }) {
     const { pathname, searchParams } = new URL(req.url, 'http://x');
     if (pathname.startsWith('/api/')) {
       if (!same(req.headers['x-key'])) return send(403, JSON.stringify({ error: 'Karekodu yeniden okut' }));
+      seenAt = Date.now();
+      // From now on the code need not be shown again.
+      if (!kept.paired) {
+        kept.paired = true;
+        await store();
+      }
       if (req.method === 'GET' && pathname === '/api/look') return send(200, JSON.stringify(await look(searchParams.get('open'))));
       const m = /^\/api\/projects\/([\w-]+)\/forms\/(\w+)$/.exec(pathname);
       if (req.method !== 'POST' || !m) return send(404, '{}');
@@ -101,6 +110,8 @@ export function createPhone({ file, src, look, save, host = null }) {
 
   const self = {
     on: () => !!server,
+    // 'now': its page is open on a phone; 'before': a phone has read the code.
+    seen: () => (!server ? 'never' : Date.now() - seenAt < SEEN_MS ? 'now' : kept.paired ? 'before' : 'never'),
     // Turned on once, it is on again whenever Xloer opens.
     async resume() {
       await read();
@@ -127,6 +138,7 @@ export function createPhone({ file, src, look, save, host = null }) {
       server?.closeAllConnections();
       server = null;
       kept = null;
+      seenAt = 0;
       await fsp.rm(file, { force: true });
     },
     links: () => (server ? (host ? [{ name: host, address: host }] : addresses()).map((a) => ({ name: a.name, url: `http://${a.address}:${kept.port}/#${kept.key}` })) : []),

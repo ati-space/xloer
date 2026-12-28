@@ -132,7 +132,8 @@ test('a project is sent to its folder on the server; what others changed stays',
   fs.mkdirSync(path.join(server, 'P26-0001-0021-BAŞKA'), { recursive: true });
   const project = { name: 'P26-0001-002-ACME', folder: path.join(base, '2026', 'x'), createdAt: Date.now() };
   const to = await placeThere(server, project);
-  assert.equal(to, path.join(server, 'P26-0001-002-ACME'));
+  // A new folder there is named with the code alone.
+  assert.equal(to, path.join(server, 'P26-0001-002'));
   fs.writeFileSync(path.join(from, 'a.txt'), 'bir');
   fs.writeFileSync(path.join(from, '~$a.docx'), 'kilit');
   fs.writeFileSync(path.join(from, 'TEST', 'FOTO', 'b.jpg'), 'foto');
