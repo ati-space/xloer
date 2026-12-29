@@ -24,11 +24,11 @@ export const partsOf = (projects, id) => projects.filter((p) => p.parent === id)
 // The forms filled in by hand for every test, in this order; each is scanned
 // into a PDF named after it in that section's folder.
 export const FORMS = [
-  { key: 'kabul', label: 'Numune kabul', file: 'NUMUNE KABUL' },
-  { key: 'risk', label: 'İş öncesi risk analizi', file: 'İŞ ÖNCESİ RİSK ANALİZİ' },
-  { key: 'kontrol', label: 'Kontrol listesi', file: 'KONTROL LİSTESİ' },
-  { key: 'cihaz', label: 'Cihaz listesi', file: 'CİHAZ LİSTESİ' },
   { key: 'takip', label: 'Çalışma takip formu', file: 'ÇALIŞMA TAKİP FORMU' },
+  { key: 'cihaz', label: 'Cihaz listesi', file: 'CİHAZ LİSTESİ' },
+  { key: 'kontrol', label: 'Kontrol listesi', file: 'KONTROL LİSTESİ' },
+  { key: 'risk', label: 'İş öncesi risk analizi', file: 'İŞ ÖNCESİ RİSK ANALİZİ' },
+  { key: 'kabul', label: 'Numune kabul', file: 'NUMUNE KABUL' },
 ];
 // The form a file in that folder is, by its name, or null.
 export const formOf = (name) => FORMS.find((f) => name.toLocaleUpperCase('tr').startsWith(f.file)) ?? null;

@@ -23,6 +23,9 @@ import { riskDialog } from './risk-dialog.js';
 import { isImageFile, scanDialog } from './scan-dialog.js';
 import { phoneDialog } from './phone-dialog.js';
 import { createProjectsDash } from './projects-dash.js';
+import { MARKS, parseTrackWorkbook } from '../../shared/track-list.js';
+import { readWorkbook } from '../../shared/xlsx.js';
+import { inflateRaw } from './inflate.js';
 import { testKinds } from '../../shared/project-stats.js';
 import { durationPicks, fieldsOf, shockTotal } from '../../shared/test-values.js';
 import { calChip, instrumentText, sortedInstruments } from './instruments-view.js';
@@ -65,7 +68,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
   let query = '';
   let filter = 'all';
   let look = 'cards';
-  // 'list', or 'dash' for the Pano.
+  // 'list', 'track' for the Takip, or 'dash' for the Pano.
   let screen = 'list';
   // As on Faturalar: one year's projects, or all (null).
   let year = null;
@@ -76,8 +79,10 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     const kept = localStorage.getItem(FILTER_KEY);
     if (PROJECT_FILTERS.some((f) => f.id === kept)) filter = kept;
     if (localStorage.getItem(LOOK_KEY) === 'rows') look = 'rows';
-    if (localStorage.getItem(SCREEN_KEY) === 'dash') screen = 'dash';
+    if (['track', 'dash'].includes(localStorage.getItem(SCREEN_KEY))) screen = localStorage.getItem(SCREEN_KEY);
   } catch {}
+  // On the Takip: only finished ones that still lack something.
+  let onlyLacking = false;
   // What the device list of a project is searched for.
   let deviceQuery = '';
   // What each project's folder held when last read: id -> { exists, sections, tests }.
@@ -98,7 +103,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     <div class="prj-list">
       <header class="inv-head">
         <div class="hd-title"><h1 class="list-title"><span class="name">Projeler</span></h1></div>
-        <div class="seg inv-tabs" role="radiogroup" aria-label="Ekran" id="prj-screen"><button type="button" role="radio" data-screen="list">Liste</button><button type="button" role="radio" data-screen="dash">Pano</button></div>
+        <div class="seg inv-tabs" role="radiogroup" aria-label="Ekran" id="prj-screen"><button type="button" role="radio" data-screen="list">Liste</button><button type="button" role="radio" data-screen="track">Takip</button><button type="button" role="radio" data-screen="dash">Pano</button></div>
         <div class="seg prj-look" role="radiogroup" aria-label="Görünüm" id="prj-look">${LOOKS.map((l) => `<button type="button" role="radio" data-look="${l.id}" title="${l.label}" aria-label="${l.label}">${icon(l.icon, 16)}</button>`).join('')}</div>
         <button type="button" class="btn primary hd-new" data-p="new">+ Yeni proje</button>
       </header>
@@ -107,11 +112,14 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
         <label class="inv-order" title="Gösterilecek yıl"><span>Yıl</span><select id="prj-year"></select></label>
         <label class="inv-order"><span>Müşteri</span><select id="prj-customer"></select></label>
         <div class="seg" role="radiogroup" aria-label="Durum" id="prj-status"></div>
+        <label class="prj-lacking"><input type="checkbox" id="prj-lacking"><span></span></label>
         <span class="flex"></span>
+        <button type="button" class="link-btn inv-xlsx prj-track-only" data-p="track-excel" title="Excel’de tuttuğun iş takip listesini al">${icon('download', 14)}Excel’den al</button>
         <button type="button" class="link-btn inv-xlsx" data-p="find" title="Bilgisayardaki proje klasörlerini listeye al">${icon('folder', 14)}Klasörden al</button>
       </div>
       <div class="inv-body scroll"><div class="prj-grid" id="prj-grid"></div><p class="empty" id="prj-empty" hidden></p></div>
       <div class="dash prj-dash" id="prj-dash"></div>
+      <input type="file" id="prj-track-file" accept=".xlsx,.xlsm" hidden>
     </div>
     <div class="prj-one" id="prj-one"></div>`;
   const $ = (s) => el.querySelector(s);
@@ -206,14 +214,18 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
   function sentOf(p) {
     const own = partsOf(p).filter((x) => x.status !== 'cancelled');
     const at = (k) => p.sent[k] ?? (own.length && own.every((x) => x.sent[k]) ? { at: Math.max(...own.map((x) => x.sent[k].at)) } : null);
-    return { mfiles: at('mfiles'), forms: at('forms'), server: topOf(p).sent.server ?? null };
+    return { mfiles: at('mfiles'), forms: at('forms'), scan: at('scan'), server: topOf(p).sent.server ?? null };
   }
   function sentChips(p) {
     const s = sentOf(p);
-    const chip = (at, text) => (at ? `<span class="prj-chip sent" title="${esc(formatDateTime(at.at))}">${icon('completed', 12)}${text}</span>` : '');
-    return (s.mfiles && s.forms ? chip(s.mfiles, 'M-Files’a yüklendi') : chip(s.mfiles, 'Rapor M-Files’ta') + chip(s.forms, 'Formlar M-Files’ta')) + chip(s.server, 'Sunucuya yüklendi');
+    const chip = (at, text) => (at ? `<span class="prj-chip sent" title="${esc(`${at.hand ? 'Elle işaretlendi · ' : ''}${formatDateTime(at.at)}`)}">${icon('completed', 12)}${text}</span>` : '');
+    return (s.scan && !s.forms ? chip(s.scan, 'Evraklar tarandı') : '') + (s.mfiles && s.forms ? chip(s.mfiles, 'M-Files’a yüklendi') : chip(s.mfiles, s.mfiles?.hand ? 'M-Files’a yüklendi' : 'Rapor M-Files’ta') + chip(s.forms, 'Formlar M-Files’ta')) + chip(s.server, 'Sunucuya yüklendi');
   }
-  const allSent = (p) => !!(sentOf(p).mfiles && sentOf(p).forms && sentOf(p).server);
+  // Where each mark of the follow-up list stands. Forms sent to M-Files were
+  // scanned before that.
+  const markOf = (p, key) => sentOf(p)[key] ?? (key === 'scan' ? sentOf(p).forms : null);
+  const allSent = (p) => MARKS.every((m) => markOf(p, m.key));
+  const isLacking = (p) => p.status === 'done' && !allSent(p);
   // Something in every section; with sub-projects, they are finished and only
   // what they share is looked for in the project itself.
   function isFull(p) {
@@ -263,7 +275,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
   // ---------------------------------------------------------------- drawing
 
   function statusChip(p, more = '') {
-    const missing = scans.get(p.id)?.exists === false ? `<span class="prj-chip warn">${icon('alert', 12)}Klasör yok</span>` : '';
+    const missing = p.folder && scans.get(p.id)?.exists === false ? `<span class="prj-chip warn">${icon('alert', 12)}Klasör yok</span>` : '';
     return `<span class="prj-chips"><button type="button" class="prj-chip st-${p.status}" data-p="status" title="Durumu değiştir">${statusOf(p).label}${icon('chevron', 12)}</button>${more}${missing}</span>`;
   }
 
@@ -316,7 +328,26 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     </div>`;
   }
   const ROWS_HEAD = `<div class="prj-row head" role="row">${['Proje', 'Müşteri', 'Durum', 'Rapor', 'Açıklama', 'Açılış', ''].map((x) => `<span role="columnheader">${x}</span>`).join('')}</div>`;
-  const listHtml = (list) => (look === 'rows' ? `<div class="prj-rows" role="table" aria-label="Projeler">${ROWS_HEAD}${list.map(rowHtml).join('')}</div>` : list.map(cardHtml).join(''));
+  // As in the list once kept in Excel: a row each, ticked with a click.
+  function trackHtml(p) {
+    const cell = ({ key, label }) => {
+      const at = markOf(p, key);
+      // Said by its sub-projects or forms, not here.
+      const own = p.sent[key];
+      const text = at ? `${icon('completed', 15)}Evet` : p.status === 'done' ? 'Eksik' : 'Hayır';
+      const why = at ? `${label}: ${at.hand ? 'elle işaretlendi' : 'yüklendi'} · ${formatDateTime(at.at)}` : `${label}: yapıldı olarak işaretle`;
+      return `<span role="cell"><button type="button" class="prj-mark${at ? ' on' : p.status === 'done' ? ' lack' : ''}" data-mark="${key}" aria-pressed="${!!at}" aria-label="${esc(label)}" title="${esc(why)}"${at && !own ? ' disabled' : ''}>${text}</button></span>`;
+    };
+    return `<div class="prj-row track${allSent(p) ? ' all-sent' : ''}" role="row" data-id="${esc(p.id)}">
+      <span role="cell"><button type="button" class="prj-name" data-p="open" title="${esc(p.name)}">${esc(p.name)}</button></span>
+      <span role="cell"><button type="button" class="prj-chip st-${p.status}" data-p="status" title="Durumu değiştir">${statusOf(p).label}${icon('chevron', 12)}</button></span>
+      ${MARKS.map(cell).join('')}
+      <span role="cell"><button type="button" class="prj-row-note${p.notes ? '' : ' none'}" data-p="notes" title="${esc(p.notes || 'Açıklama ekle')}"><span>${esc(p.notes || 'Açıklama ekle')}</span></button></span>
+      <span role="cell"><button type="button" class="icon-btn small" data-p="menu" title="Diğer">${icon('more')}</button></span>
+    </div>`;
+  }
+  const TRACK_HEAD = `<div class="prj-row track head" role="row">${['Proje', 'Durum', ...MARKS.map((m) => m.label), 'Açıklama', ''].map((x) => `<span role="columnheader">${x}</span>`).join('')}</div>`;
+  const listHtml = (list) => (screen === 'track' ? `<div class="prj-rows" role="table" aria-label="İş takibi">${TRACK_HEAD}${list.map(trackHtml).join('')}</div>` : look === 'rows' ? `<div class="prj-rows" role="table" aria-label="Projeler">${ROWS_HEAD}${list.map(rowHtml).join('')}</div>` : list.map(cardHtml).join(''));
 
   function drawList() {
     const mains = state.projects.filter((p) => !p.parent);
@@ -333,10 +364,14 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     };
     const asked = mains.filter(said);
     const found = asked.filter(matches);
-    const list = found.filter(test).sort((a, b) => b.createdAt - a.createdAt || b.name.localeCompare(a.name, 'tr', { numeric: true }));
+    const lacking = found.filter(test).filter(isLacking).length;
+    const list = found.filter(test).filter((p) => screen !== 'track' || !onlyLacking || isLacking(p)).sort((a, b) => b.createdAt - a.createdAt || b.name.localeCompare(a.name, 'tr', { numeric: true }));
     $('#prj-status').innerHTML = PROJECT_FILTERS.map((f) => `<button type="button" role="radio" aria-checked="${f.id === filter}" data-filter="${f.id}">${f.label} <span class="muted small">${found.filter(f.test).length}</span></button>`).join('');
     for (const b of $('#prj-screen').children) b.setAttribute('aria-checked', String(b.dataset.screen === screen));
     el.classList.toggle('dash-on', screen === 'dash');
+    el.classList.toggle('track-on', screen === 'track');
+    $('#prj-lacking').checked = onlyLacking;
+    $('.prj-lacking span').textContent = `Bitti ama eksiği var (${lacking})`;
     if (screen === 'dash') {
       const items = asked.filter(test).map((p) => {
         const inv = state.invoices.find((i) => i.id === p.invoiceId);
@@ -346,14 +381,14 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     }
     const shownYears = [...new Set(list.map(projectYear))].sort((a, b) => b - a);
     for (const b of $('#prj-look').children) b.setAttribute('aria-checked', String(b.dataset.look === look));
-    $('#prj-grid').classList.toggle('rows', look === 'rows');
+    $('#prj-grid').classList.toggle('rows', look === 'rows' || screen === 'track');
     $('#prj-grid').innerHTML = shownYears
       .map((y) => [y, list.filter((p) => projectYear(p) === y)])
       .map(([y, own]) => `<h2 class="prj-year">${y}<span>${own.length} proje</span></h2>${listHtml(own)}`)
       .join('');
     const empty = $('#prj-empty');
     empty.hidden = list.length > 0;
-    empty.textContent = state.projects.length ? (query ? 'Bu aramaya uyan proje yok.' : customer ? 'Bu müşterinin burada projesi yok.' : `${year ? `${year} yılında bu` : 'Bu'} durumda proje yok.`) : 'Henüz proje yok. “+ Yeni proje” ile ilkini aç ya da “Klasörden al” ile bilgisayarındaki projeleri listeye ekle.';
+    empty.textContent = screen === 'track' && !state.projects.length ? 'Henüz proje yok. “Excel’den al” ile iş takip listeni al.' : screen === 'track' && onlyLacking && found.length ? 'Biten işlerde eksik yok.' : state.projects.length ? (query ? 'Bu aramaya uyan proje yok.' : customer ? 'Bu müşterinin burada projesi yok.' : `${year ? `${year} yılında bu` : 'Bu'} durumda proje yok.`) : 'Henüz proje yok. “+ Yeni proje” ile ilkini aç ya da “Klasörden al” ile bilgisayarındaki projeleri listeye ekle.';
   }
 
   // The main project's sub-projects: how far each one is, side by side.
@@ -459,7 +494,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       <small title="${esc(f.name)}">${esc(f.name)}</small></div>`;
   }
 
-  const isPicture = (f) => /\.(png|jpe?g|bmp|gif|webp|heic|tiff?)$/i.test(f.name);
+  const isPicture = (f) => !f.dir && /\.(png|jpe?g|bmp|gif|webp|heic|tiff?)$/i.test(f.name);
 
   function groupHtml(p, t, g) {
     const files = inOrder(testFiles(p.id, t.id, g.key), t.order[g.key]);
@@ -740,8 +775,8 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       <header><h3>Test öncesi belgeler</h3><span class="flex"></span>${load}<button type="button" class="link-btn" data-p="section">${icon('external', 14)}Klasörde göster</button></header>
       ${part('Takip formu', rows.filter((r) => r.form === FOLLOW_UP.id))}
       <datalist id="prj-once-tests">${texts.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
-      ${part('Risk analizi', rows.filter((r) => r.form === RISK.id))}
       ${part('Kontrol listeleri', rows.filter((r) => ![FOLLOW_UP.id, RISK.id].includes(r.form)))}
+      ${part('Risk analizi', rows.filter((r) => r.form === RISK.id))}
       <div class="prj-form-row prj-once-foot"><label><span class="field-label">Test mühendisi</span><input class="input" type="text" data-engineer value="${esc(state.settings.engineer)}" maxlength="80" spellcheck="false" autocomplete="off"></label>
         <span class="muted small">İmzalar ve test sırasında yazılacak yerler boş kalır. Cihaz listesi çıktıya girmez; Excel olarak Formlar’da durur.</span><span class="flex"></span>
         <button type="button" class="btn primary" data-p="once-print" ${n ? '' : 'disabled'}>${icon('notes', 15)}Çıktıyı hazırla (${n})</button></div>
@@ -1070,7 +1105,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
 
   // What the draft will lack, besides the details in the form.
   // p: the project with what goes into its report (forReport).
-  function reportNotes(p, kind, homes) {
+  function reportNotes(p, kind, homes, testDay) {
     const en = reportLang(kind) === 'en';
     const out = [];
     if (!p.tests.length) out.push('Test eklenmedi (Data veya Foto sekmesinden eklenir).');
@@ -1081,7 +1116,13 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     }
     const used = p.instruments.map((id) => state.instruments.find((i) => i.id === id)).filter(Boolean);
     if (!used.length) out.push('Cihaz seçilmedi (Cihazlar sekmesi).');
-    for (const i of used) if (calState(i, todayStr()) === 'over') out.push(`${instrumentName(i)} ${i.serial}: kalibrasyon tarihi geçmiş.`);
+    for (const i of used) if (calState(i, testDay ?? todayStr()) === 'over') out.push(`${instrumentName(i)} ${i.serial}: kalibrasyonu ${testDay ? 'testten önce bitmiş' : 'geçmiş'} (${dayText(i.cal)}).`);
+    for (const h of homes) {
+      for (const [key, label] of [['foto', 'FOTO'], ['data', 'DATA']]) {
+        const loose = scans.get(h.id)?.sections?.[key]?.length ?? 0;
+        if (loose) out.push(`${homes.length > 1 ? `${h.name}: ` : ''}${label} klasöründe teste bağlı olmayan ${loose} dosya/klasör var; rapora girmez.`);
+      }
+    }
     return out;
   }
 
@@ -1093,9 +1134,11 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     const chosen = joined(p);
     const homes = [p, ...chosen];
     const whole = forReport(p, state.projects, chosen);
-    const notes = reportNotes(whole, kindId, homes);
     // From the project's name and photos; typed over only when wrong.
     const days = (await Promise.all(homes.map((x) => api.projects.days(x.id)))).flatMap((d) => (d.ok && d.days.all) || []).sort();
+    // The last day of the tests: as typed, else as the photos say.
+    const typed = [...String(whole.info.tested ?? '').matchAll(/\d{1,2}[./-]\d{1,2}[./-]\d{4}/g)].map((m) => parseDay(m[0])).filter(Boolean).sort();
+    const notes = reportNotes(whole, kindId, homes, typed.at(-1) ?? days.at(-1));
     const known = state.invoices.map((i) => i.customer);
     // A sub-project also has what was typed for the main project.
     const own = reportInfo({ ...whole, info: p.parent ? forReport({ ...p, info: {} }, state.projects).info : {} }, days.length ? [days[0], days.at(-1)] : null, known);
@@ -1161,7 +1204,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     box.innerHTML = `
       <header class="inv-head">
         <button type="button" class="icon-btn prj-back" data-p="back" title="${p.parent ? 'Projeye dön (Esc)' : 'Projelere dön (Esc)'}">${icon('chevronRight')}</button>
-        <div class="hd-title"><div class="hd-date prj-meta">${p.parent ? `<button type="button" class="link-btn" data-part="${esc(p.parent)}" title="Projeye dön">${esc(topOf(p).name)}</button>` : `${esc(formatDateTime(p.createdAt))}<label title="Başlıktan okunur; yanlışsa üzerine yaz. Boş bırakılırsa yine başlıktan okunur."><span>Müşteri</span><input class="input" type="text" data-customer="1" value="${esc(customerOf(p))}" list="prj-customers" spellcheck="false" autocomplete="off"></label><datalist id="prj-customers">${knownCustomers(state).map((n) => `<option value="${esc(n)}">`).join('')}</datalist>${api.mfiles ? `<button type="button" class="link-btn" data-p="${p.mfiles ? 'mf-show' : 'mf-load'}" title="Projenin M-Files kartındaki bilgiler">${icon('download', 14)}${p.mfiles ? 'M-Files bilgileri' : 'Bilgileri M-Files’tan yükle'}</button>` : ''}`}</div><h1 class="list-title"><span class="name" title="${esc(p.name)}">${esc(p.name)}</span></h1></div>
+        <div class="hd-title"><div class="hd-date prj-meta">${p.parent ? `<button type="button" class="link-btn" data-part="${esc(p.parent)}" title="Projeye dön">${esc(topOf(p).name)}</button>` : `${esc(formatDateTime(p.createdAt))}<label title="Başlıktan okunur; yanlışsa üzerine yaz. Boş bırakılırsa yine başlıktan okunur."><span>Müşteri</span><input class="input" type="text" data-customer="1" value="${esc(customerOf(p))}" list="prj-customers" spellcheck="false" autocomplete="off"></label><datalist id="prj-customers">${knownCustomers(state).map((n) => `<option value="${esc(n)}">`).join('')}</datalist>${api.mfiles ? `<button type="button" class="link-btn" data-p="${p.mfiles ? 'mf-show' : 'mf-load'}" title="Projenin M-Files kartındaki bilgiler">${icon('download', 14)}${p.mfiles ? 'M-Files bilgileri' : 'Bilgileri M-Files’tan yükle'}</button>` : ''}`}</div><h1 class="list-title"><span class="name" title="${esc(p.name)}">${esc(p.name)}</span><button type="button" class="icon-btn small" data-p="rename-project" title="Adını değiştir">${icon('edit', 15)}</button></h1></div>
         ${statusChip(p, sentChips(p))}
         <button type="button" class="btn${p.notes ? ' has-note' : ''}" data-p="notes">${icon('notes', 15)}${p.notes ? 'Açıklama var' : 'Açıklama'}</button>
         ${
@@ -1172,7 +1215,7 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
 `
         }
         ${api.mfiles ? `<button type="button" class="btn primary" data-p="mf-send" title="Rapor ve formlar, M-Files’ın kendi penceresiyle yüklenir" ${missing ? 'disabled' : ''}>${icon('upload', 15)}M-Files’a aktar</button>` : ''}
-        <button type="button" class="btn primary" data-p="send" title="${p.parent ? 'Bütün proje, alt projeleriyle birlikte' : 'Proje klasörü'} sunucudaki yılın klasörüne kopyalanır; önce neyin nereye gideceği gösterilir">${icon('upload', 15)}Sunucuya aktar</button>
+        <button type="button" class="btn primary" data-p="send" title="${p.parent ? 'Bütün proje, alt projeleriyle birlikte' : 'Proje klasörü'} sunucudaki yılın klasörüne kopyalanır; önce neyin nereye gideceği gösterilir" ${topOf(p).folder ? '' : 'disabled'}>${icon('upload', 15)}Sunucuya aktar</button>
         <button type="button" class="btn" data-p="folder" ${missing ? 'disabled' : ''}>${icon('folder', 15)}Klasörü aç</button>
         <button type="button" class="icon-btn" data-p="menu" title="Diğer">${icon('more')}</button>
       </header>
@@ -1181,13 +1224,13 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
         <div class="seg prj-tabs" role="tablist" aria-label="Proje bölümleri">${tabsOf(p).map((x) => `<button type="button" role="tab" aria-selected="${x.key === tab}" data-tab="${x.key}">${esc(x.label)} <span class="muted small">${count(p.id, x.key)}</span></button>`).join('')}</div>
       </div>
       <div class="inv-body scroll">
-        ${allSent(p) ? `<p class="prj-sent-all">${icon('completed', 17)}<span>Bu iş kapandı: rapor ve formlar M-Files’a, proje sunucuya yüklendi.</span><button type="button" class="link-btn" data-p="open-server">Sunucuda aç</button></p>` : ''}
+        ${allSent(p) ? `<p class="prj-sent-all">${icon('completed', 17)}<span>Bu iş kapandı: evraklar tarandı, proje M-Files’a ve sunucuya yüklendi.</span>${topOf(p).sent.server.folder ? '<button type="button" class="link-btn" data-p="open-server">Sunucuda aç</button>' : ''}</p>` : ''}
         ${info?.misplaced ? `<div class="prj-missing">${icon('folder', 18)}<div><b>Bu alt projenin klasörü projenin ana klasörleri arasında</b><span>Yeni düzende RAPOR klasörünün içinde duruyor.</span></div><button type="button" class="btn" data-p="move-part">RAPOR içine taşı</button></div>` : ''}
         ${p.cleared && PER_TEST.includes(tab) ? `<div class="prj-missing">${icon('upload', 18)}<div><b>Data ve fotoğraflar sunucuda</b><span>${esc(formatDateTime(p.cleared))} tarihinde aktarılıp bu bilgisayardan kaldırıldı.</span></div><button type="button" class="btn" data-p="open-server">Sunucuda aç</button></div>` : ''}
         ${p.notes ? `<button type="button" class="prj-notes" data-p="notes" title="Açıklamayı düzenle">${esc(p.notes)}</button>` : ''}
         ${
           missing
-            ? `<div class="prj-missing">${icon('alert', 18)}<div><b>Proje klasörü bulunamadı</b><span>${esc(p.folder)}</span></div><button type="button" class="btn" data-p="relocate">Klasörü göster</button></div>`
+            ? `<div class="prj-missing">${icon('alert', 18)}<div><b>${p.folder ? 'Proje klasörü bulunamadı' : 'Bu işin klasörü henüz gösterilmedi'}</b><span>${esc(p.folder || 'Takip listesinden geldi. Klasörünü göster ya da listede “Klasörden al”ı kullan.')}</span></div><button type="button" class="btn" data-p="relocate">Klasörü göster</button></div>`
             : tab === OVERVIEW
               ? overviewHtml(p)
             : tab === EQUIPMENT
@@ -1404,6 +1447,23 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     if (p.parent ? name : name != null) A.run({ type: 'project/update', id: p.id, patch: p.parent ? { name } : { label: name === titleFacts(p.name).code ? '' : name } });
   }
 
+  // A project's folder on the computer gets the new name too.
+  async function renameProject(p, typed = p.name) {
+    if (!api.projects) return;
+    const body = document.createElement('div');
+    body.innerHTML = `<label class="field-label" for="prj-name">Proje adı</label><input class="input" id="prj-name" type="text" maxlength="100" value="${esc(typed)}" autofocus spellcheck="false" autocomplete="off"><p class="hint">Bilgisayardaki proje klasörünün adı da değişir; içindeki dosyalar aynı kalır. Fatura, M-Files ve sunucudaki adlar değişmez.</p>`;
+    const name = await modal({ title: 'Projenin adını değiştir', body, className: 'prj-modal', buttons: [{ label: 'Vazgeç', value: null }, { label: 'Kaydet', primary: true, value: () => body.querySelector('input').value.trim() }] });
+    if (name == null || name === p.name) return;
+    await saveOnce();
+    const r = await api.projects.rename(p.id, name);
+    if (!r.ok) {
+      toast(r.error, { error: true, timeout: 9000 });
+      return renameProject(p, name);
+    }
+    toast('Projenin ve klasörünün adı değişti.');
+    scan([p.id, ...partsOf(p).map((x) => x.id)]);
+  }
+
   // Projects already on the computer: looked for in a folder, chosen by year.
   async function takeOver() {
     if (!api.projects) return toast('Klasörler yalnız masaüstü uygulamasında okunur.', { error: true });
@@ -1462,13 +1522,51 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       query = search.value = '';
     }
     drawList();
-    const parts = [done.added.length && `${done.added.length} proje listeye alındı`, done.updated && `${done.updated} projenin rapor ve teklifleri yenilendi`, done.linked && `${done.linked} proje faturasıyla eşleşti`].filter(Boolean);
+    const parts = [done.added.length && `${done.added.length} proje listeye alındı`, done.updated && `${done.updated} projenin rapor ve teklifleri yenilendi`, done.placed && `${done.placed} projenin klasörü bulundu`, done.linked && `${done.linked} proje faturasıyla eşleşti`].filter(Boolean);
     toast(parts.join(' · '), { timeout: 9000, ...(done.added.length && { action: { label: 'Geri al', run: () => A.run({ type: 'project/remove', ids: done.added }) } }) });
+  }
+
+  // The follow-up list kept in Excel until now.
+  async function takeTrack(file) {
+    if (!/\.xls[xm]$/i.test(file.name)) return toast('Yalnızca Excel (.xlsx) dosyaları alınır.', { error: true });
+    let rows;
+    try {
+      rows = parseTrackWorkbook(await readWorkbook(new Uint8Array(await file.arrayBuffer()), inflateRaw));
+    } catch (err) {
+      return toast(err.message || 'Excel dosyası okunamadı.', { error: true });
+    }
+    if (!rows.length) return toast('Dosyada iş listesi bulunamadı: “İşin durumu” ve “Dosyaların taranması” başlıkları aranıyor.', { error: true, timeout: 8000 });
+    const codes = new Set(state.projects.filter((p) => !p.parent).flatMap((p) => [titleFacts(p.name).code, fold(p.name)]).filter(Boolean));
+    const here = rows.filter((r) => codes.has(titleFacts(r.name).code || fold(r.name))).length;
+    const body = document.createElement('div');
+    body.className = 'prj-take';
+    body.innerHTML = `<div class="prj-take-list">${PROJECT_STATUSES.map((s) => [s, rows.filter((r) => r.status === s.id).length]).filter(([, n]) => n).map(([s, n]) => `<p><b>${n}</b> ${esc(s.label.toLocaleLowerCase('tr'))}</p>`).join('')}</div>
+      <p>${[here && `${here} iş zaten Projeler’de; durumu, işaretleri ve açıklaması listedekiyle tamamlanır.`, rows.length > here && `${rows.length - here} iş yeni eklenir.`].filter(Boolean).join(' ')}</p>
+      <p class="hint">Yeni eklenenlerin klasörü sonradan “Klasörden al” ile proje koduna göre kendiliğinden bulunur. Excel dosyası değiştirilmez.</p>`;
+    if (!(await modal({ title: `Listede ${rows.length} iş var`, body, buttons: [{ label: 'Vazgeç', value: null }, { label: 'Takibe al', primary: true, value: () => true }] }))) return;
+    const before = structuredClone(state.projects);
+    const r = await A.run({ type: 'project/track-import', rows });
+    if (!r) return;
+    setFilter('all');
+    customer = '';
+    setYear(null);
+    onlyLacking = false;
+    query = search.value = '';
+    drawList();
+    rescan();
+    toast([r.added && `${r.added} iş eklendi`, r.updated && `${r.updated} iş güncellendi`].filter(Boolean).join(' · '), { timeout: 9000, action: { label: 'Geri al', run: () => A.run({ type: 'project/track-undo', projects: before }) } });
+  }
+
+  async function toggleMark(p, place) {
+    const old = p.sent[place];
+    await A.run({ type: 'project/mark', id: p.id, place, on: !old });
+    // A real upload's date and place can be brought back.
+    if (old && !old.hand) toast('İşaret kaldırıldı.', { action: { label: 'Geri al', run: () => A.run({ type: 'project/mark', id: p.id, place, on: true, value: old }) } });
   }
 
   function reportAdded(r, where = sectionOf(tab).path.join(' › ')) {
     if (!r.ok) return toast(r.error, { error: true });
-    if (r.added.length) toast(`${r.added.length} dosya ${where} klasörüne kopyalandı.`);
+    if (r.added.length) toast(`${r.added.length} öğe ${where} klasörüne kopyalandı.`);
     if (r.failed.length) toast(`Eklenemedi: ${r.failed.map((f) => `${f.name} (${f.error})`).join(', ')}`, { error: true, timeout: 9000 });
     rescan();
   }
@@ -1492,9 +1590,33 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       const form = el.contains(target) && target.closest?.('[data-form]')?.dataset.form;
       if (form) return addToForm(project(openId), form, files);
     }
-    const place = PER_TEST.includes(tab) ? placeOf(target) : null;
-    if (PER_TEST.includes(tab) && project(openId).tests.length && !place) return toast('Dosyaları bir testin bölümü üzerine bırak (ör. “Test öncesi”).');
-    reportAdded(await api.projects.addFiles(openId, place ?? { section: tab }, files), place ? placeText(place) : undefined);
+    if (!files.length) return toast('Bırakılan şey bir dosya değil; önce bilgisayara kaydedip öyle ekle.', { error: true });
+    const id = openId;
+    const perTest = PER_TEST.includes(tab) && project(id).tests.length > 0;
+    const place = perTest ? (placeOf(target) ?? (await askPlace(project(id), target))) : null;
+    if (perTest && !place) return;
+    const where = place ? placeText(place) : undefined;
+    // Measurements can be large.
+    let copying = null;
+    const slow = setTimeout(() => (copying = toast('Dosyalar kopyalanıyor…', { timeout: 3600000 })), 700);
+    const r = await api.projects.addFiles(id, place ?? { section: tab }, files);
+    clearTimeout(slow);
+    copying?.();
+    reportAdded(r, where);
+  }
+  // Dropped beside the boxes: the data of the test under the pointer, or of the
+  // only one, needs no question.
+  async function askPlace(p, target) {
+    const under = el.contains(target) && target.closest?.('[data-test]')?.dataset.test;
+    const tests = under ? p.tests.filter((t) => t.id === under) : p.tests;
+    const groups = TEST_GROUPS.filter((g) => g.section === tab);
+    if (tab === 'data' && tests.length === 1) return { section: tab, testId: tests[0].id, group: groups[0].key };
+    const all = tests.flatMap((t) => groups.map((g) => ({ section: tab, testId: t.id, group: g.key })));
+    const body = document.createElement('div');
+    body.className = 'prj-form-notes';
+    body.innerHTML = `<div class="prj-want">${all.map((x, i) => `<label class="prj-check"><input type="radio" name="prj-place" value="${i}" ${i ? '' : 'checked'}><span>${esc(placeText(x))}</span></label>`).join('')}</div>`;
+    const i = await modal({ title: 'Nereye eklensin?', body, buttons: [{ label: 'Vazgeç', value: null }, { label: 'Ekle', primary: true, value: () => Number(body.querySelector(':checked').value) }] });
+    return i == null ? null : all[i];
   }
 
   function dragOver(target) {
@@ -1538,7 +1660,8 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
 
   function projectMenu(p) {
     return [
-      p.parent ? { label: 'Adını değiştir', icon: 'edit', action: () => renamePart(p) } : { label: 'Alt proje ekle', icon: 'plus', action: () => newPart(p) },
+      { label: 'Adını değiştir', icon: 'edit', action: () => (p.parent ? renamePart(p) : renameProject(p)) },
+      ...(p.parent ? [] : [{ label: 'Alt proje ekle', icon: 'plus', action: () => newPart(p) }]),
       ...(invoiceIdOf(p) ? [{ label: 'Yeni testleri faturaya ekle', icon: 'plus', action: () => toInvoice(p) }] : []),
       { label: p.notes ? 'Açıklamayı düzenle' : 'Açıklama ekle', icon: 'notes', action: () => editNotes(p) },
       { label: 'Klasörü aç', icon: 'folder', action: () => open(p.id) },
@@ -1586,6 +1709,8 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
       return draw();
     }
     if (d('kind')) return makeReport(p, d('kind'));
+    if (d('mark')) return toggleMark(p, d('mark'));
+    if (e.target.closest('.prj-lacking')) return;
     const place = placeOf(e.target);
     const t = p?.tests.find((x) => x.id === d('test'));
     const act = d('p');
@@ -1600,6 +1725,8 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
         return newProject();
       case 'find':
         return takeOver();
+      case 'track-excel':
+        return $('#prj-track-file').click();
       case 'part-new':
         return newPart(p);
       case 'phone':
@@ -1628,6 +1755,8 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
         return send(topOf(p));
       case 'rename':
         return renamePart(p);
+      case 'rename-project':
+        return p.parent ? renamePart(p) : renameProject(p);
       case 'risk':
         return fillRisk(p);
       case 'params-usual':
@@ -1713,6 +1842,15 @@ export function createProjectsView(el, { onOpen, onSettings, onInstruments, onIn
     if (e.target.id === 'prj-year') {
       setYear(Number(e.target.value) || null);
       return drawList();
+    }
+    if (e.target.id === 'prj-lacking') {
+      onlyLacking = e.target.checked;
+      return drawList();
+    }
+    if (e.target.id === 'prj-track-file') {
+      const file = e.target.files[0];
+      e.target.value = '';
+      return void (file && takeTrack(file));
     }
     if (e.target.id === 'prj-customer') {
       customer = e.target.value;

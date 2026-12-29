@@ -8,6 +8,27 @@ export const KINDS = { new: 'Yeni', better: 'İyileştirme', fix: 'Düzeltme' };
 
 export const CHANGELOG = [
   {
+    version: '1.25.1',
+    date: '2026-12-29',
+    title: 'İş takibi, proje adını değiştirme, rapor düzeltmeleri',
+    items: [
+      ['new', 'Projeler’de “Takip”: her işin durumu, evrak tarama, sunucu ve M-Files işaretleri ve açıklaması tek tabloda; tıklayarak işaretlenir. Biten ama eksiği olan işler ayrıca süzülür'],
+      ['new', 'Excel’de tutulan iş takip listesi “Excel’den al” ile Takip’e gelir. Klasörleri “Klasörden al” proje koduna göre bulur'],
+      ['new', 'Açık projenin adı, başlığın yanındaki kalemle değiştirilir; bilgisayardaki klasörünün adı da onunla değişir'],
+      ['fix', 'Data’ya klasör de sürüklenip bırakılabilir. Kutunun dışına bırakılan dosyalar tek test varsa doğrudan eklenir, yoksa nereye ekleneceği sorulur'],
+      ['better', 'Foto’ya bırakılan klasörün içindeki fotoğraflar tek tek eklenir, böylece rapora girer'],
+      ['fix', 'Kendiliğinden hazırlanan cihaz listesinin altında NOTLAR bölümü de bulunur'],
+      ['better', 'Eklenemeyen dosyanın nedeni Türkçe yazılır'],
+      ['better', 'Formların sırası her yerde aynı: çalışma takip formu, cihaz listesi, kontrol listesi, risk analizi, numune kabul. Tek PDF de bu sırayla hazırlanır'],
+      ['better', 'Raporda test verisi grafikleri, açıklamalarında yazan eksene göre numaralı başlıklarla ayrılır (X-Ekseni, Y-Ekseni …)'],
+      ['better', 'Raporda şekil ve fotoğraf yazıları büyük harfle başlar, resim tablolarından sonra boşluk kalır, grafiklerin geniş beyaz kenarları kırpılır, kısa cihaz tablosu iki sayfaya bölünmez'],
+      ['fix', 'Grafikler sayfayı tam doldurduğunda rapora boş sayfa girmez'],
+      ['better', 'İngilizce raporda eksik kalan yerler de İngilizce yazılır'],
+      ['better', 'Yalnız servohidrolik sarsıcı seçiliyse prosedürdeki “elektrodinamik sarsıcı” ona göre yazılır'],
+      ['better', 'Rapor hazırlanırken boş kalan alanlar, son test gününden önce kalibrasyonu bitmiş cihazlar ve hiçbir teste bağlı olmayan foto ve data dosyaları bildirilir'],
+    ],
+  },
+  {
     version: '1.25.0',
     date: '2026-12-28',
     title: 'Alt projeler, proje panosu, Excel’e aktarma',

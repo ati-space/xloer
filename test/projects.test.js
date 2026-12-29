@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { dispatch, emptyState, normalizeState } from '../src/shared/store.js';
 import { folderSafe, placeForYear, projectYear, siblingYear } from '../src/shared/projects.js';
-import { addFiles, addTemplates, createProjectFolder, createTestFolders, newestTemplate, readTexts, scanProject, scanTemplates, sectionFile, templateFile } from '../src/main/projects.js';
+import { addFiles, addTemplates, createProjectFolder, createTestFolders, newestTemplate, readTexts, renameProjectFolder, scanProject, scanTemplates, sectionFile, templateFile } from '../src/main/projects.js';
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xloer-projects-'));
@@ -147,6 +147,45 @@ test('a test gets its own folders for data and photos, and its files stay apart'
   // A group of the other section, or a folder name that leads elsewhere.
   await assert.rejects(addFiles(folder, 'data', [src], test1, 'once'), /Bilinmeyen/);
   await assert.rejects(addFiles(folder, 'data', [src], { id: 'x', folder: '..' }, 'veri'), /Bilinmeyen/);
+});
+
+test('a dropped folder: whole into the data, its photos one by one', async (t) => {
+  const root = tempDir(t);
+  const { folder } = await createProjectFolder(root, 'A');
+  const one = { id: 't1', folder: await createTestFolders(folder, 'Şok', []) };
+  const from = path.join(root, 'Kayıt 1.5g');
+  fs.mkdirSync(path.join(from, 'alt'), { recursive: true });
+  for (const f of ['a.jpg', 'Thumbs.db', 'alt/b.jpg']) fs.writeFileSync(path.join(from, f), f);
+  assert.deepEqual((await addFiles(folder, 'data', [from], one, 'veri')).added, ['Kayıt 1.5g']);
+  assert.deepEqual((await addFiles(folder, 'data', [from], one, 'veri')).added, ['Kayıt 1.5g (2)']);
+  assert.deepEqual((await addFiles(folder, 'foto', [from], one, 'once')).added, ['a.jpg', 'b.jpg']);
+  const scan = await scanProject(folder, [one]);
+  // The profile's folder is a group of its own, not a file of this one.
+  assert.deepEqual(scan.tests.t1.veri.map((f) => [f.name, f.dir]), [['Kayıt 1.5g', true], ['Kayıt 1.5g (2)', true]]);
+  assert.equal(fs.readFileSync(path.join(folder, 'TEST/DATA/ŞOK/Kayıt 1.5g/alt/b.jpg'), 'utf8'), 'alt/b.jpg');
+  assert.equal((await addFiles(folder, 'data', [folder], one, 'veri')).failed.length, 1);
+  assert.match((await addFiles(folder, 'data', [path.join(root, 'yok')], one, 'veri')).failed[0].error, /bulunamadı/);
+});
+
+test('a renamed project takes its folder and sub-projects along', async (t) => {
+  const root = tempDir(t);
+  const { folder } = await createProjectFolder(root, 'P26-0001-0001-ACME Şok');
+  await createProjectFolder(root, 'Dolu');
+  fs.writeFileSync(path.join(folder, 'RAPOR', 'r.docx'), 'x');
+  await assert.rejects(renameProjectFolder(folder, 'dolu'), /zaten var/);
+  await assert.rejects(renameProjectFolder(folder, ' . '), /boş/);
+  const name = 'P26-0001-0001-ACME Titreşim: X/Y';
+  const next = await renameProjectFolder(folder, name);
+  assert.equal(path.basename(next), 'P26-0001-0001-ACME Titreşim- X-Y');
+  assert.ok(fs.existsSync(path.join(next, 'RAPOR', 'r.docx')) && !fs.existsSync(folder));
+  const upper = await renameProjectFolder(next, 'P26-0001-0001-ACME TİTREŞİM- X-Y');
+  assert.ok(fs.readdirSync(root).includes(path.basename(upper)));
+  const s = emptyState();
+  const id = dispatch(s, { type: 'project/create', name: 'eski', folder: 'C:\\P\\eski' });
+  const part = dispatch(s, { type: 'project/add-part', id, name: 'Leg A', folder: 'C:\\P\\eski\\RAPOR\\LEG A' });
+  dispatch(s, { type: 'project/rename', id, name: ' yeni ', folder: 'C:\\P\\yeni' });
+  assert.deepEqual(s.projects.map((p) => [p.name, p.folder]), [['yeni', 'C:\\P\\yeni'], ['Leg A', 'C:\\P\\yeni\\RAPOR\\LEG A']]);
+  assert.throws(() => dispatch(s, { type: 'project/rename', id: part, name: 'x', folder: 'y' }));
 });
 
 test('tests of a project: order, captions and texts survive a reload', () => {

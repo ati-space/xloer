@@ -15,13 +15,13 @@ import { seedState } from '../shared/seed.js';
 import { parseTasksCsv } from '../shared/tasks-csv.js';
 import { createStorage } from './storage.js';
 import { createFastShot } from './fastshot.js';
-import { addFiles, addForms, addTemplates, addTexts, createPartFolder, createProjectFolder, createTestFolders, listForms, makeTemplateDir, movePartFolder, newestTemplate, partMisplaced, readTexts, scanProject, scanTemplates, sectionDir, sectionFile, templateFile, writeForm, writeNew } from './projects.js';
+import { addFiles, addForms, addTemplates, addTexts, createPartFolder, createProjectFolder, createTestFolders, listForms, makeTemplateDir, movePartFolder, newestTemplate, partMisplaced, readTexts, renameProjectFolder, scanProject, scanTemplates, sectionDir, sectionFile, templateFile, writeForm, writeNew } from './projects.js';
 import { buildReport, reportFileName } from './report.js';
 import { loadPicture, photoDay } from './pictures.js';
 import { findProjects } from './archive.js';
 import { writeZip } from './zip.js';
 import { clearSent, placeThere, planSend, sendFolder } from './transfer.js';
-import { addTestForms, fillTestForm, formsToPdf, listTestForms, readParams, readRiskForm, seedTestForms, writeParams } from './test-forms.js';
+import { addTestForms, deviceForm, fillTestForm, formsToPdf, listTestForms, readParams, readRiskForm, seedTestForms, writeParams } from './test-forms.js';
 import { mergePdfs } from './pdf-merge.js';
 import { onceName, paramsText } from '../shared/test-forms.js';
 import { RISK, riskJob, riskKnown } from '../shared/risk-form.js';
@@ -34,7 +34,7 @@ import { forReport, knownCustomers, projectCustomer, reportInfo, titleFacts } fr
 import { readWorkbook } from '../shared/xlsx.js';
 import { parseInstrumentWorkbook } from '../shared/instruments.js';
 import { invoiceWorkbookParts } from '../shared/invoice-export.js';
-import { DEVICE_FILE, FORMS, FORMS_FOLDER, INSTRUMENTS_FILE, JOINED_FILE, PRINT_FILE, REPORT_KINDS, TEMPLATES_FOLDER, TEST_GROUPS, doneFormOf, folderSafe, groupOf, partsOf, projectYear, sectionOf } from '../shared/projects.js';
+import { PROJECT_SECTIONS, DEVICE_FILE, FORMS, FORMS_FOLDER, INSTRUMENTS_FILE, JOINED_FILE, PRINT_FILE, REPORT_KINDS, TEMPLATES_FOLDER, TEST_GROUPS, doneFormOf, folderSafe, groupOf, partsOf, projectYear, sectionOf } from '../shared/projects.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -764,9 +764,15 @@ function registerProjectIpc() {
         return { ok: false, error: err.message, code: err.code };
       }
     });
-  const mustProject = (id) => {
+  const anyProject = (id) => {
     const p = state.projects.find((x) => x.id === id);
     if (!p) throw new Error('Proje bulunamadı');
+    return p;
+  };
+  // One from the follow-up list has no folder until it is shown.
+  const mustProject = (id) => {
+    const p = anyProject(id);
+    if (!p.folder) throw new Error('Bu projenin klasörü henüz gösterilmedi. Projeyi açıp “Klasörü göster”e bas.');
     return p;
   };
 
@@ -809,6 +815,15 @@ function registerProjectIpc() {
     return { id: apply({ type: 'project/create', name, customer, folder }), folder };
   });
 
+  // A project and its folder are named alike; a sub-project is named freely.
+  handle('project:rename', async ({ id, name }) => {
+    const p = anyProject(id);
+    if (p.parent) throw new Error('Alt projenin klasörü yeniden adlandırılmaz');
+    const folder = p.folder && (await renameProjectFolder(p.folder, name));
+    apply({ type: 'project/rename', id, name: name.trim(), folder });
+    return { folder };
+  });
+
   handle('project:add-part', async ({ id, name }) => {
     const p = mustProject(id);
     if (p.parent) throw new Error('Alt projenin alt projesi olmaz');
@@ -823,6 +838,7 @@ function registerProjectIpc() {
   };
 
   handle('project:scan', async (id) => {
+    if (!anyProject(id).folder) return { exists: false, sections: Object.fromEntries(PROJECT_SECTIONS.map((s) => [s.key, []])), tests: {} };
     const p = mustProject(id);
     const parts = partsOf(state.projects, id).map((x) => x.folder);
     return { ...(await scanProject(p.folder, p.tests, parts)), misplaced: !!p.parent && partMisplaced(mustProject(p.parent).folder, p.folder) };
@@ -917,14 +933,16 @@ function registerProjectIpc() {
   });
   // The device list in Excel among the filled-in forms, as many sheets as needed.
   const syncDevices = async (p) => {
-    const f = (await blankForms()).find((x) => x.id === 'cihaz');
-    if (!f) return { none: true };
+    const forms = await blankForms();
+    const [own, follow] = await Promise.all(['cihaz', 'takip'].map((id) => forms.find((x) => x.id === id)).map((f) => f && readForm(f)));
+    const blank = await deviceForm(own, follow);
+    if (!blank) return { none: true };
     if (!(await scanProject(p.folder)).exists) return { none: true };
     const dir = sectionDir(p.folder, 'form');
     const facts = formFacts(p);
     const names = [];
     for (let rest = facts.instruments; rest.length; ) {
-      const r = await fillTestForm(await readForm(f), { ...facts, instruments: rest });
+      const r = await fillTestForm(blank, { ...facts, instruments: rest });
       if (r.left >= rest.length) break;
       names.push(`${DEVICE_FILE}${names.length ? ` ${names.length + 1}` : ''}.xlsx`);
       await fs.promises.mkdir(dir, { recursive: true });
@@ -1127,7 +1145,7 @@ function registerProjectIpc() {
       };
       const near = new Set([open, phoneCurrent, focus?.id].map(top).filter(Boolean));
       const forms = {};
-      for (const p of state.projects.filter((x) => near.has(x.parent ?? x.id))) {
+      for (const p of state.projects.filter((x) => x.folder && near.has(x.parent ?? x.id))) {
         forms[p.id] = [...new Set((await listForms(p.folder)).map((f) => doneFormOf(f.name)?.key).filter(Boolean))];
       }
       return {
@@ -1136,7 +1154,7 @@ function registerProjectIpc() {
         focus,
         current: near.has(top(phoneCurrent)) ? phoneCurrent : null,
         projects: state.projects
-          .filter((x) => !x.parent && x.status !== 'cancelled')
+          .filter((x) => !x.parent && x.folder && x.status !== 'cancelled')
           .map((x) => ({ id: x.id, name: x.name, year: projectYear(x), at: x.createdAt, parts: partsOf(state.projects, x.id).filter((q) => q.status !== 'cancelled').map((q) => ({ id: q.id, name: q.name })) }))
           .sort((a, b) => b.year - a.year || b.at - a.at),
         forms,
@@ -1277,6 +1295,13 @@ function registerProjectIpc() {
       loadPicture,
       disclaimer: (await readTexts(templatesRoot())).disclaimer,
     });
+    // Only what stands under a test goes into the report.
+    for (const [i, s] of scans.entries()) {
+      for (const [key, label] of [['foto', 'FOTO'], ['data', 'DATA']]) {
+        const loose = s.sections[key]?.length ?? 0;
+        if (loose) warnings.push(`${all[i].name}: ${label} klasöründe hiçbir teste bağlı olmayan ${loose} dosya/klasör var; rapora girmedi.`);
+      }
+    }
     const dir = sectionDir(p.folder, 'rapor');
     await fs.promises.mkdir(dir, { recursive: true });
     return { name: await writeNew(dir, reportFileName(p.parent ? { ...p, name: [titleFacts(project.name).code, p.name].filter(Boolean).join(' ') } : p, kind), bytes), gaps, warnings };

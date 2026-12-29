@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { readZip, writeZip } from '../src/main/zip.js';
-import { fillTestForm, readRiskForm } from '../src/main/test-forms.js';
+import { deviceForm, fillTestForm, readRiskForm } from '../src/main/test-forms.js';
 import { readWorkbook } from '../src/shared/xlsx.js';
 import { checklistsFor, formKind, hoursOf, isFilled } from '../src/shared/test-forms.js';
 import { permitOn, riskKnown, riskProgress, riskReuse } from '../src/shared/risk-form.js';
@@ -56,6 +56,23 @@ test('the device page may be a form of its own; a filled-in form is no empty one
   assert.equal(formKind(await read(workbook([follow, devices]))), 'takip');
   assert.equal(isFilled(await read(workbook([follow]))), false);
   assert.equal(isFilled(await read(workbook([{ cells: { ...follow.cells, C3: 'P26-0001-0002-ACME' } }]))), true);
+});
+
+test('the device list comes with the notes under it, from the follow-up form when need be', async () => {
+  const table = { A1: 'TEST ÇALIŞMA TAKİP FORMU', A3: 'Proje Kodu', A5: 'Cihaz Adı', D5: 'Marka/Model/Seri No', H5: 'Gelecek Kalibrasyon Tarihi' };
+  const bare = workbook([{ cells: table }]);
+  const full = workbook([{ cells: { ...table, A8: 'NOTLAR' } }]);
+  const follow = workbook([{ cells: { A1: 'TEST ÇALIŞMA TAKİP FORMU', A5: 'Test Adı', A30: 'NOTLAR' } }, { cells: { ...table, A8: 'NOTLAR', A9: 'Not 1' } }]);
+  assert.equal(await deviceForm(full, follow), full);
+  assert.equal(await deviceForm(bare, undefined), bare);
+  assert.equal(await deviceForm(undefined, undefined), undefined);
+  for (const own of [bare, undefined]) {
+    const made = await deviceForm(own, follow);
+    const sheets = await read(made);
+    assert.deepEqual([sheets.length, sheets[0].name, sheets[0].rows[4][0], sheets[0].rows[8][0]], [1, 'S1', 'Cihaz Adı', 'Not 1']);
+    assert.ok(!readZip(made).has('xl/worksheets/sheet1.xml'));
+    assert.equal(formKind(sheets), 'cihaz');
+  }
 });
 
 test('the checklists follow the tests and the machines', () => {

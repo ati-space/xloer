@@ -10,6 +10,7 @@ import { merges118, similarGroups } from './devices.js';
 import { PROJECT_STATUSES, REPORT_FIELDS, REPORT_KINDS, TEST_GROUPS, isReportFile, partsOf, projectYear } from './projects.js';
 import { knownCustomers, projectCustomer, titleFacts } from './project-facts.js';
 import { parseDay, sameInstrument } from './instruments.js';
+import { MARKS } from './track-list.js';
 
 const SCHEMA_VERSION = 1;
 export const INBOX_ID = 'inbox';
@@ -356,9 +357,10 @@ function normalizeProject(p) {
     // Taken over from the computer's folders and finished: its folder is read
     // only when it is opened, and the list knows its reports by name.
     archived: p.archived === true,
-    // Copied there: { at, folder } per place; cleared: when its data and photos
+    // Copied there: { at, folder } per place, hand: only ticked by hand; scan:
+    // its papers are scanned; cleared: when its data and photos
     // were taken off this computer afterwards.
-    sent: Object.fromEntries(['server', 'mfiles', 'forms'].flatMap((k) => (num(p.sent?.[k]?.at) ? [[k, { at: p.sent[k].at, folder: str(p.sent[k].folder, '') }]] : []))),
+    sent: Object.fromEntries(['server', 'mfiles', 'forms', 'scan'].flatMap((k) => (num(p.sent?.[k]?.at) ? [[k, { at: p.sent[k].at, folder: str(p.sent[k].folder, ''), ...(p.sent[k].hand === true && { hand: true }) }]] : []))),
     cleared: num(p.cleared),
     // Its card in M-Files as last read (mfiles.js).
     mfiles: normalizeCard(p.mfiles),
@@ -1047,12 +1049,68 @@ const handlers = {
     if (inv && (!inv.customer || customerKey(inv.customer) === customerKey(before))) inv.customer = projectCustomer(s.projects[i], knownCustomers(s));
   },
 
+  // A main project; its folder has been renamed by then (main.js, project:rename).
+  'project/rename'(s, { id, name, folder }) {
+    const p = mustFindProject(s, id);
+    if (p.parent || !str(name, '').trim()) throw new Error('Proje adı boş olamaz');
+    const old = p.folder;
+    for (const x of partsOf(s.projects, id)) if (x.folder.startsWith(`${old}\\`)) x.folder = folder + x.folder.slice(old.length);
+    s.projects[s.projects.indexOf(p)] = normalizeProject({ ...p, name: name.trim(), folder, updatedAt: Date.now() });
+  },
+
   // Copied to a place, or its data taken off this computer after that.
   'project/sent'(s, { id, place, folder, cleared = false }) {
     const p = mustFindProject(s, id);
     const at = Date.now();
     if (place) p.sent = { ...p.sent, [place]: { at, folder } };
     if (cleared) for (const x of [p, ...partsOf(s.projects, id)]) x.cleared = at;
+  },
+
+  // Ticked, or cleared, by hand on the follow-up screen. value: what stood
+  // there, to bring it back.
+  'project/mark'(s, { id, place, on, value = null }) {
+    const p = mustFindProject(s, id);
+    if (!MARKS.some((m) => m.key === place)) throw new Error('Bilinmeyen işaret');
+    const { [place]: _old, ...rest } = p.sent;
+    const sent = on ? { ...rest, [place]: value ?? { at: Date.now(), folder: '', hand: true } } : rest;
+    s.projects[s.projects.indexOf(p)] = normalizeProject({ ...p, sent, updatedAt: Date.now() });
+  },
+
+  // The follow-up list kept in Excel (track-list.js). A project here already is
+  // known by its code, else by its name; nothing ticked here is taken back.
+  'project/track-import'(s, { rows = [] }) {
+    const mains = s.projects.filter((p) => !p.parent);
+    const codeOf = (name) => titleFacts(name).code;
+    const result = { added: 0, updated: 0 };
+    const at = Date.now();
+    for (const { name, status, marks = [], notes = '' } of rows) {
+      const { code, ref } = titleFacts(name);
+      const same = mains.filter((p) => (code ? codeOf(p.name) === code : foldName(p.name) === foldName(name)));
+      const p = same.find((x) => foldName(x.name) === foldName(name)) ?? same[0];
+      const ticks = Object.fromEntries(marks.map((k) => [k, { at, folder: '', hand: true }]));
+      if (p) {
+        const own = p.notes.includes(notes) ? p.notes : [p.notes, notes].filter(Boolean).join('\n');
+        const next = normalizeProject({ ...p, status, keepOpen: status === 'active', archived: p.archived && status === 'done', notes: own, sent: { ...ticks, ...p.sent }, updatedAt: at });
+        s.projects[s.projects.indexOf(p)] = next;
+        mains[mains.indexOf(p)] = next;
+        result.updated++;
+        continue;
+      }
+      // Its folder is not known yet: shown by hand, or found with project/import.
+      const day = /^TEST(\d\d)(\d\d)(\d\d)/i.exec(ref);
+      const year = code ? 2000 + Number(code.slice(1, 3)) : day ? 2000 + Number(day[1]) : null;
+      const made = day && Date.parse(`20${day[1]}-${day[2]}-${day[3]}T12:00:00`);
+      const fresh = normalizeProject({ id: uid('p'), name, folder: '', year, status, archived: status === 'done', notes, sent: ticks, createdAt: made || (year ? Date.parse(`${year}-01-01T12:00:00`) : at) });
+      const own = code ? s.invoices.filter((i) => foldName(i.code) === foldName(code)) : [];
+      if (own.length === 1) fresh.invoiceId = own[0].id;
+      s.projects.push(fresh);
+      mains.push(fresh);
+      result.added++;
+    }
+    return result;
+  },
+  'project/track-undo'(s, { projects }) {
+    s.projects = projects.map(normalizeProject).filter(Boolean);
   },
 
   // A test's folders have been made by then (main.js, project:add-test).
@@ -1162,12 +1220,23 @@ const handlers = {
     const key = (folder) => folder.replace(/[\\/]+/g, '\\').toLocaleLowerCase('tr');
     const have = new Map(s.projects.map((p) => [key(p.folder), p]));
     const thisYear = Number(todayStr().slice(0, 4));
-    const result = { added: [], updated: 0, linked: 0 };
+    const result = { added: [], updated: 0, linked: 0, placed: 0 };
+    // Known from the follow-up list only: this is its folder.
+    const loose = new Map(s.projects.filter((p) => !p.folder && !p.parent && titleFacts(p.name).code).map((p) => [titleFacts(p.name).code, p]));
     for (const { folder, name, year, at, reports = [], offers = [] } of projects) {
       const old = have.get(key(folder));
       if (old) {
         Object.assign(old, { reports: filesWithin(reports), offers: filesWithin(offers) });
         result.updated++;
+        continue;
+      }
+      const { code: known } = titleFacts(name);
+      const waiting = loose.get(known);
+      if (waiting) {
+        Object.assign(waiting, { name, folder, year, reports: filesWithin(reports), offers: filesWithin(offers) });
+        loose.delete(known);
+        have.set(key(folder), waiting);
+        result.placed++;
         continue;
       }
       // This year's without a report may still be going on.

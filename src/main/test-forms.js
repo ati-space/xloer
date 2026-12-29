@@ -36,7 +36,7 @@ export async function listTestForms(root) {
     }),
   );
   read.sort((a, b) => b.at - a.at);
-  return [FOLLOW_UP, RISK, DEVICES, ...CHECKLISTS].flatMap(({ id, label }) => {
+  return [FOLLOW_UP, DEVICES, ...CHECKLISTS, RISK].flatMap(({ id, label }) => {
     const hit = read.find((x) => x.id === id);
     return hit ? [{ id, label, name: hit.name }] : [];
   });
@@ -185,6 +185,55 @@ export async function fillTestForm(bytes, facts) {
   hideSheets(zip, [...hide, ...more]);
   parts.forEach((p, i) => zip.set(p, Buffer.from(xml[i], 'utf8')));
   return { bytes: writeZip(zip), left };
+}
+
+// The workbook with this sheet alone, and nothing left that spoke of the others.
+function onlySheet(zip, keep) {
+  const text = (name) => zip.get(name)?.toString('utf8') ?? '';
+  const put = (name, xml) => zip.set(name, Buffer.from(xml, 'utf8'));
+  const relsOf = (part) => part.replace(/([^/]+)$/, '_rels/$1.rels');
+  const targets = (part) => [...text(relsOf(part)).matchAll(/\bTarget="([^"]+)"/g)].map(([, t]) => path.posix.normalize(t.startsWith('/') ? t.slice(1) : path.posix.join(path.posix.dirname(part), t)));
+  const parts = sheetParts(zip);
+  const stay = new Set(targets(parts[keep]));
+  const drop = (part) => {
+    const more = targets(part).filter((t) => !stay.has(t) && !/\/media\//.test(t));
+    zip.delete(part);
+    zip.delete(relsOf(part));
+    more.forEach(drop);
+  };
+  parts.forEach((p, i) => i !== keep && drop(p));
+  zip.delete('xl/calcChain.xml');
+  let n = -1;
+  const gone = [];
+  const book = text('xl/workbook.xml')
+    .replace(/<sheet\b[^>]*?(?:\/>|>\s*<\/sheet>)/g, (m) => {
+      if (++n === keep) return m.replace(/ state="[^"]*"/, '');
+      gone.push(/\br:id="([^"]+)"/.exec(m)[1]);
+      return '';
+    })
+    .replace(/<definedName\b[^>]*\blocalSheetId="(\d+)"[^>]*>[\s\S]*?<\/definedName>/g, (m, at) => (Number(at) === keep ? m.replace(/localSheetId="\d+"/, 'localSheetId="0"') : ''))
+    .replace(/<definedNames>\s*<\/definedNames>/, '')
+    .replace(/ (activeTab|firstSheet)="\d+"/g, '');
+  put('xl/workbook.xml', book);
+  put('xl/_rels/workbook.xml.rels', text('xl/_rels/workbook.xml.rels').replace(/<Relationship\b[^>]*>/g, (m) => (gone.includes(/\bId="([^"]+)"/.exec(m)?.[1]) || /calcChain/.test(m) ? '' : m)));
+  const types = '[Content_Types].xml';
+  if (zip.has(types)) put(types, text(types).replace(/<Override\b[^>]*?PartName="\/([^"]+)"[^>]*>/g, (m, part) => (zip.has(part) ? m : '')));
+  // Opened at its top.
+  put(parts[keep], text(parts[keep]).replace(/<sheetView\b[^>]*>/, (m) => m.replace(/ (topLeftCell|tabSelected)="[^"]*"/g, '').replace('<sheetView', '<sheetView tabSelected="1"')));
+}
+
+// The empty device list: the page of its own, unless it lacks the notes under
+// the table and the follow-up form's last page has them; that page then.
+export async function deviceForm(own, follow) {
+  const notes = (s) => s.rows.some((r) => r?.some((v) => /^\s*NOTLAR\b/i.test(String(v ?? ''))));
+  if (own && (await readWorkbook(own, inflate)).some(notes)) return own;
+  const sheets = follow ? await readWorkbook(follow, inflate) : [];
+  const at = sheets.findIndex((s) => isDevicePage(s) && (!own || notes(s)));
+  if (at < 0) return own;
+  if (sheets.length === 1) return follow;
+  const zip = readZip(follow);
+  onlySheet(zip, at);
+  return writeZip(zip);
 }
 
 const SCRIPT = `

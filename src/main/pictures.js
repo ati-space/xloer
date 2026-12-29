@@ -67,6 +67,27 @@ export function turn(px, w, h, degrees) {
   return { px: out, w: W, h: H };
 }
 
+// The part of a chart inside its white margins, on 4-byte pixels: { x, y,
+// width, height }, or null when there is little to cut or nothing drawn.
+export function inside(px, w, h) {
+  const white = (x, y) => {
+    const o = (y * w + x) * 4;
+    return px[o + 3] < 8 || (px[o] > 247 && px[o + 1] > 247 && px[o + 2] > 247);
+  };
+  const row = (y) => { for (let x = 0; x < w; x++) if (!white(x, y)) return true; return false; };
+  const column = (x) => { for (let y = 0; y < h; y++) if (!white(x, y)) return true; return false; };
+  let [top, bottom, left, right] = [0, h - 1, 0, w - 1];
+  while (top < h && !row(top)) top++;
+  if (top === h) return null;
+  while (!row(bottom)) bottom--;
+  while (!column(left)) left++;
+  while (!column(right)) right--;
+  const edge = Math.round(Math.max(w, h) * 0.01);
+  [top, left, bottom, right] = [Math.max(0, top - edge), Math.max(0, left - edge), Math.min(h - 1, bottom + edge), Math.min(w - 1, right + edge)];
+  const [width, height] = [right - left + 1, bottom - top + 1];
+  return width > w * 0.95 && height > h * 0.95 ? null : { x: left, y: top, width, height };
+}
+
 const TURN = { 3: 180, 6: 90, 8: 270 };
 
 // { data, ext, width, height }, or null when it is not a picture we can read.
@@ -79,9 +100,15 @@ export async function loadPicture(file) {
   if (!image || image.isEmpty()) return null;
   let { width, height } = image.getSize();
   const png = /\.png$/i.test(file);
+  // Charts are saved with wide white margins by some programs.
+  const cut = png && read ? inside(image.toBitmap(), width, height) : null;
+  if (cut) {
+    image = image.crop(cut);
+    ({ width, height } = image.getSize());
+  }
   const degrees = read ? TURN[exif(raw).orientation] : 0;
   const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
-  if (scale === 1 && !degrees && (png || /\.jpe?g$/i.test(file))) return { data: raw, ext: png ? 'png' : 'jpeg', width, height };
+  if (scale === 1 && !degrees && !cut && (png || /\.jpe?g$/i.test(file))) return { data: raw, ext: png ? 'png' : 'jpeg', width, height };
   if (scale < 1) {
     image = image.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' });
     ({ width, height } = image.getSize());

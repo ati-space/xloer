@@ -7,6 +7,15 @@ function listen(channel, cb) {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 
+// Dropped or picked files by their paths. What another program hands over
+// without a file on the disk (an attachment, say) is told by its name.
+async function sendFiles(channel, at, files) {
+  const paths = files.map((f) => webUtils.getPathForFile(f));
+  const r = await ipcRenderer.invoke(channel, { ...at, files: paths.filter(Boolean) });
+  const none = files.filter((_f, i) => !paths[i]).map((f) => ({ name: f.name, error: 'bu programdan doğrudan alınamıyor; önce bilgisayara kaydet' }));
+  return r.ok ? { ...r, failed: [...r.failed, ...none] } : r;
+}
+
 contextBridge.exposeInMainWorld('xloer', {
   platform: process.platform,
   getState: () => ipcRenderer.invoke('state:get'),
@@ -50,7 +59,8 @@ contextBridge.exposeInMainWorld('xloer', {
     scan: (id) => ipcRenderer.invoke('project:scan', id),
     // at: { section, testId, group }; testId and group for a test's own files.
     pickFiles: (id, at) => ipcRenderer.invoke('project:pick-files', { id, ...at }),
-    addFiles: (id, at, files) => ipcRenderer.invoke('project:add-files', { id, ...at, files: files.map((f) => webUtils.getPathForFile(f)).filter(Boolean) }),
+    addFiles: (id, at, files) => sendFiles('project:add-files', { id, ...at }, files),
+    rename: (id, name) => ipcRenderer.invoke('project:rename', { id, name }),
     open: (id, at, name) => ipcRenderer.invoke('project:open', { id, ...at, name }),
     thumb: (id, at, name) => ipcRenderer.invoke('project:thumb', { id, ...at, name }),
     addTest: (id, test) => ipcRenderer.invoke('project:add-test', { id, test }),
@@ -61,7 +71,7 @@ contextBridge.exposeInMainWorld('xloer', {
     days: (id) => ipcRenderer.invoke('project:days', id),
     // pages: JPEG bytes of a scanned form.
     scanForm: (id, form, pages) => ipcRenderer.invoke('project:scan-form', { id, form, pages }),
-    addForms: (id, form, files) => ipcRenderer.invoke('project:add-forms', { id, form, files: files.map((f) => webUtils.getPathForFile(f)).filter(Boolean) }),
+    addForms: (id, form, files) => sendFiles('project:add-forms', { id, form }, files),
     decode: (file) => ipcRenderer.invoke('project:decode', webUtils.getPathForFile(file)),
     pdf: (id, name) => ipcRenderer.invoke('project:pdf', { id, name }),
     // What sending would do, per place; then the sending, with what was decided.

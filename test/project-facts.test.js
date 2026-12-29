@@ -82,7 +82,8 @@ test('forms are known by their file names', () => {
   assert.equal(formOf('NUMUNE KABUL (2).pdf').key, 'kabul');
   assert.equal(formOf('çalışma takip formu.pdf').key, 'takip');
   assert.equal(formOf('Kargo.pdf'), null);
-  assert.equal(FORMS.length, 5);
+  // In this order they are shown and joined into one PDF.
+  assert.deepEqual(FORMS.map((f) => f.key), ['takip', 'cihaz', 'kontrol', 'risk', 'kabul']);
 });
 
 // A bright sheet, a little turned, on a dark table.

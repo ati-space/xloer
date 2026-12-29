@@ -2144,6 +2144,60 @@ body.file-over .file-drop {
     display: none;
   }
 }
+/* The Takip: the follow-up list, ticked in place. */
+.prj-row.track {
+  grid-template-columns: minmax(0, 2.6fr) 130px 96px 84px 84px minmax(0, 1.5fr) 28px;
+}
+.prj-row.track > :nth-child(6) {
+  display: block;
+}
+.prj-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+.prj-mark:not(:disabled):hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.prj-mark.on {
+  color: color-mix(in srgb, #16a34a 62%, var(--text));
+}
+.prj-mark.lack {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+}
+.prj-row-note.none {
+  color: var(--text-3);
+  opacity: 0;
+}
+.prj-row:hover .prj-row-note.none,
+.prj-row-note.none:focus-visible {
+  opacity: 1;
+}
+.prj-lacking {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.prj-pane:not(.track-on) .prj-lacking,
+.prj-pane:not(.track-on) .prj-track-only,
+.prj-pane.track-on .prj-look {
+  display: none;
+}
+@media (max-width: 900px) {
+  .prj-row.track {
+    grid-template-columns: minmax(0, 2fr) 126px 80px 80px 80px minmax(0, 1fr) 28px;
+    gap: 8px;
+  }
+}
 /* The Pano in place of the list; the filters above it stay. */
 .prj-pane.dash-on .prj-list .inv-body,
 .prj-pane.dash-on .prj-look {

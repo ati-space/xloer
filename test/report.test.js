@@ -4,7 +4,7 @@ import { allCategories, bothNames, byCategory, calState, categoryOf, instrumentN
 import { dispatch, emptyState, normalizeState } from '../src/shared/store.js';
 import { parseXml, writeXml } from '../src/shared/xml.js';
 import { readZip, writeZip } from '../src/main/zip.js';
-import { buildReport, captionOf, ordered } from '../src/main/report.js';
+import { axisOf, buildReport, captionOf, ordered } from '../src/main/report.js';
 
 test('days are read as Excel and people write them', () => {
   assert.equal(parseDay(46423), '2027-02-05');
@@ -137,7 +137,7 @@ test('a draft takes everything from the project and marks what is missing', asyn
   assert.match(text, /TİTREŞİM TESTİ\nTEST PROSEDÜRÜ\nISO 1 uygulanır\.\n•\[ivme\] ile \[Test süresi\]/);
   assert.match(text, /ŞOK TESTİ\nTEST PROSEDÜRÜ\n\[Test prosedürü yazılmadı\]/);
   // Before and after of an axis stand together.
-  assert.deepEqual(text.match(/Fotoğraf 5\.\d\. .*/g), ['Fotoğraf 5.1. X-Ekseni Titreşim Testi Öncesi', 'Fotoğraf 5.2. X-Ekseni Titreşim Testi Sonrası', 'Fotoğraf 5.3. Y-Ekseni Titreşim Testi Öncesi', 'Fotoğraf 5.4. Y-Ekseni Titreşim Testi Sonrası']);
+  assert.deepEqual(text.match(/FOTOĞRAF 5\.\d\. .*/g), ['FOTOĞRAF 5.1. X-Ekseni Titreşim Testi Öncesi', 'FOTOĞRAF 5.2. X-Ekseni Titreşim Testi Sonrası', 'FOTOĞRAF 5.3. Y-Ekseni Titreşim Testi Öncesi', 'FOTOĞRAF 5.4. Y-Ekseni Titreşim Testi Sonrası']);
   assert.ok(!/ÖRNEK/.test(text));
   // A result is never invented.
   assert.match(text, /SONUÇ\nTİTREŞİM TESTİ\nKırık yok\.\nŞOK TESTİ\n\[Test sonucu yazılmadı\]/);
@@ -151,6 +151,51 @@ test('a draft takes everything from the project and marks what is missing', asyn
   assert.match(header, /Calibri.*string="DRAFT"/);
   assert.ok(!/EKLER/.test(text));
   assert.match(xml, /<w:sectPr\/><\/w:body>/);
+});
+
+test('the axis of a chart is read from its caption', () => {
+  assert.deepEqual(['X-Ekseni', 'y ekseni (Kontrol)', 'Z-Axis', 'X-Ekseni (X yönü)'].map((c) => axisOf(c)), ['X', 'Y', 'Z', 'X']);
+  assert.deepEqual(['', undefined, 'Kontrol', 'Max Eksen', 'X, Y ve Z Eksenleri', 'X/Y/Z-Axis', 'XYZ Ekseni'].map((c) => axisOf(c)), Array(7).fill(null));
+});
+
+test('charts stand axis by axis, the shaker follows the devices, old calibrations are told', async () => {
+  const draft = async (report, names, captions) => {
+    const s = emptyState();
+    dispatch(s, { type: 'instrument/import', items: names.map((name, i) => ({ name, nameEn: name, brand: 'D', serial: String(i), cal: i ? '2028-01-01' : '2027-03-01' })) });
+    const id = dispatch(s, { type: 'project/create', no: 1, name: 'Bir', folder: 'x' });
+    const t = dispatch(s, { type: 'project/add-test', id, test: { name: 'Titreşim Testi', nameEn: 'Vibration Test', folder: 'A', procedure: 'Elektrodinamik Sarsıcı ile.', procedureEn: 'On an electrodynamic shaker.', captions: { veri: captions } } });
+    dispatch(s, { type: 'project/update', id, patch: { report, info: { tested: '01.03.2027 - 02.03.2027' } } });
+    const r = await buildReport({
+      template: template(),
+      project: s.projects[0],
+      instruments: s.instruments,
+      files: { [t]: { veri: ['a', 'b', 'c', 'd'].map((x) => ({ name: `${x}.png` })) } },
+      pathOf: (_t, _g, n) => n,
+      loadPicture: async (f) => ({ data: Buffer.from(f), ext: 'png', width: 400, height: 300 }),
+    });
+    const xml = readZip(r.bytes).get('word/document.xml').toString();
+    parseXml(xml);
+    return { ...r, xml, text: plain(xml) };
+  };
+  const captions = { 'a.png': 'Y-Ekseni', 'b.png': 'X-Ekseni', 'c.png': 'Y-Ekseni' };
+  const tr = await draft('akredite', ['Servohidrolik Sarsıcı'], captions);
+  assert.deepEqual(tr.text.match(/^([XYZ]-Ekseni$|ŞEKİL 4\.1\.3\.\d)/gm), ['ŞEKİL 4.1.3.1', 'Y-Ekseni', 'ŞEKİL 4.1.3.2', 'ŞEKİL 4.1.3.3', 'X-Ekseni', 'ŞEKİL 4.1.3.4']);
+  assert.match(tr.text, /Servohidrolik Sarsıcı ile\./);
+  assert.ok(tr.warnings.some((w) => /Kalibrasyonu testten önce bitmiş: Servo/.test(w)));
+  assert.ok(tr.warnings.some((w) => /“-” yazıldı/.test(w)));
+  const en = await draft('non-accredited', ['Servohidrolik Sarsıcı'], captions);
+  assert.match(en.text, /servohydraulic shaker/);
+  assert.match(en.text, /^Y-Axis$/m);
+  assert.match(en.text, /\[Test duration\]/);
+  assert.ok(!en.gaps.some((g) => /eklenmedi|yazılmadı|numarası/.test(g)), en.gaps.join());
+  // The next chapter starts a page by itself: a break on a line of its own could
+  // fall on an empty page.
+  assert.ok(!/w:type="page"/.test(tr.xml));
+  // With both kinds the text stays; no axis named, no headings.
+  const two = await draft('akredite', ['Servohidrolik Sarsıcı', 'Elektrodinamik Sarsıcı'], {});
+  assert.match(two.text, /Elektrodinamik Sarsıcı ile\./);
+  assert.ok(two.warnings.some((w) => /İki tür sarsıcı/.test(w)));
+  assert.ok(!/^[XYZ]-Ekseni$/m.test(two.text));
 });
 
 test('a file that is not the template is refused', async () => {

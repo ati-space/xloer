@@ -79,6 +79,20 @@ export async function movePartFolder(folder, part) {
   return target;
 }
 
+// Gives the project's folder its new name, where it is; its new path. Never
+// over another one.
+export async function renameProjectFolder(folder, name) {
+  if (!folderSafe(name)) throw new Error('Proje adı boş olamaz');
+  if (!(await isDir(folder))) throw new Error('Proje klasörü bulunamadı');
+  const target = path.join(path.dirname(folder), folderSafe(name));
+  if (target === path.resolve(folder)) return folder;
+  if (target.toLowerCase() !== path.resolve(folder).toLowerCase() && existsSync(target)) throw new Error(`Bu konumda “${folderSafe(name)}” adında bir klasör zaten var.`);
+  await fsp.rename(folder, target).catch((err) => {
+    throw ['EBUSY', 'EPERM', 'EACCES'].includes(err.code) ? new Error('Klasörün adı değiştirilemedi; projeden açık bir dosya ya da klasör penceresi varsa kapatıp tekrar dene') : err;
+  });
+  return target;
+}
+
 // Makes the project's folder, named after it, with its subfolders under root.
 export async function createProjectFolder(root, name) {
   if (!folderSafe(name)) throw new Error('Proje adı boş olamaz');
@@ -137,15 +151,21 @@ export async function scanProject(folder, tests = [], parts = []) {
   const out = {};
   for (const t of tests) {
     out[t.id] = {};
-    for (const g of TEST_GROUPS) out[t.id][g.key] = exists ? (await listDir(sectionDir(folder, g.section, t, g.key))).filter((f) => !f.dir) : [];
+    for (const g of TEST_GROUPS) {
+      // The other groups' folders lie in the test's own.
+      const inner = new Set(TEST_GROUPS.filter((x) => x.section === g.section && !g.path.length).map((x) => x.path[0]));
+      out[t.id][g.key] = exists ? (await listDir(sectionDir(folder, g.section, t, g.key))).filter((f) => !(f.dir && inner.has(f.name))) : [];
+    }
   }
   return { exists, sections, tests: out };
 }
 
 // Copies files into a section; one with a name already there becomes "name (2).ext".
+// A folder is copied whole. Of a folder of photos only the files are taken, as
+// the report looks for them side by side.
 export async function addFiles(folder, key, files, test = null, group = null) {
   if (!(await isDir(folder))) throw new Error('Proje klasörü bulunamadı');
-  return copyFiles(sectionDir(folder, key, test, group), files);
+  return copyFiles(sectionDir(folder, key, test, group), files, { folders: key === 'foto' ? 'files' : 'whole' });
 }
 
 // Scanned pages or files of a test follow-up form, named after the form.
@@ -163,23 +183,58 @@ export async function writeForm(folder, key, bytes) {
 export async function addForms(folder, key, files) {
   if (!(await isDir(folder))) throw new Error('Proje klasörü bulunamadı');
   const { dir, name } = formTarget(folder, key);
-  return copyFiles(dir, files, name);
+  return copyFiles(dir, files, { as: name });
 }
 
-// as: the name they get, in place of their own.
-async function copyFiles(dir, files, as = null) {
+// as: the name they get, in place of their own. folders: 'whole', 'files' (only
+// what is in them) or null, refused. added: files and folders, by name.
+async function copyFiles(dir, files, { as = null, folders = null } = {}) {
   await fsp.mkdir(dir, { recursive: true });
   const added = [];
   const failed = [];
-  for (const file of files) {
+  const add = async (file) => {
     try {
-      if (!(await fsp.stat(file)).isFile()) throw new Error('klasör eklenemez');
-      added.push(await copyInto(dir, file, as));
+      const isFolder = (await fsp.stat(file)).isDirectory();
+      if (isFolder && !folders) throw new Error('klasör eklenemez');
+      if (isFolder && within(file, dir)) throw new Error('projenin kendi klasörü buraya eklenemez');
+      if (isFolder && folders === 'files') {
+        const inside = (await fsp.readdir(file, { withFileTypes: true })).filter((e) => !HIDDEN.test(e.name));
+        inside.sort((a, b) => a.name.localeCompare(b.name, 'tr', { numeric: true }));
+        if (!inside.length) throw new Error('klasör boş');
+        for (const e of inside) await add(path.join(file, e.name));
+      } else added.push(isFolder ? await copyFolder(dir, file) : await copyInto(dir, file, as));
     } catch (err) {
-      failed.push({ name: path.basename(String(file)), error: err.message });
+      failed.push({ name: path.basename(String(file)), error: whyNot(err) });
     }
-  }
+  };
+  for (const file of files) await add(file);
   return { added, failed };
+}
+
+const within = (outer, inner) => {
+  const r = path.relative(path.resolve(outer), path.resolve(inner));
+  return !r || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
+};
+const NOT_COPIED = {
+  EBUSY: 'başka bir programda açık; kapatıp tekrar dene',
+  EPERM: 'Windows izin vermedi; başka bir programda açık olabilir',
+  EACCES: 'Windows izin vermedi; başka bir programda açık olabilir',
+  ENOENT: 'dosya bulunamadı',
+  ENOSPC: 'diskte yer kalmadı',
+};
+const whyNot = (err) => (NOT_COPIED[err.code] ? `${NOT_COPIED[err.code]} [${err.code}]` : err.message);
+
+// Whole or not at all: what a stopped copy left is only what was made here.
+async function copyFolder(dir, from) {
+  const name = await freeName(dir, path.basename(from), (target) => fsp.mkdir(target), true);
+  const to = path.join(dir, name);
+  try {
+    await fsp.cp(from, to, { recursive: true });
+  } catch (err) {
+    await fsp.rm(to, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+  return name;
 }
 
 const copyInto = (dir, file, as) => freeName(dir, as ? as + path.extname(file) : path.basename(file), (target) => fsp.copyFile(file, target, constants.COPYFILE_EXCL));
@@ -187,8 +242,9 @@ const copyInto = (dir, file, as) => freeName(dir, as ? as + path.extname(file) :
 // Writes a new file, as "name (2).ext" when the name is taken; its name.
 export const writeNew = (dir, name, bytes) => freeName(dir, name, (target) => fsp.writeFile(target, bytes, { flag: 'wx' }));
 
-async function freeName(dir, file, write) {
-  const { name, ext } = path.parse(file);
+// whole: a folder, whose name has no extension.
+async function freeName(dir, file, write, whole = false) {
+  const { name, ext } = whole ? { name: file, ext: '' } : path.parse(file);
   for (let n = 1; n < 1000; n++) {
     const target = `${name}${n > 1 ? ` (${n})` : ''}${ext}`;
     try {
