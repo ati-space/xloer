@@ -4,7 +4,7 @@ import { allCategories, bothNames, byCategory, calState, categoryOf, instrumentN
 import { dispatch, emptyState, normalizeState } from '../src/shared/store.js';
 import { parseXml, writeXml } from '../src/shared/xml.js';
 import { readZip, writeZip } from '../src/main/zip.js';
-import { axisOf, buildReport, captionOf, ordered } from '../src/main/report.js';
+import { axisOf, buildReport, captionOf, chartGaps, chartOrder, ordered, pickPhotos } from '../src/main/report.js';
 
 test('days are read as Excel and people write them', () => {
   assert.equal(parseDay(46423), '2027-02-05');
@@ -158,6 +158,48 @@ test('the axis of a chart is read from its caption', () => {
   assert.deepEqual(['', undefined, 'Kontrol', 'Max Eksen', 'X, Y ve Z Eksenleri', 'X/Y/Z-Axis', 'XYZ Ekseni'].map((c) => axisOf(c)), Array(7).fill(null));
 });
 
+test('charts are paired step by step and what is missing is told', () => {
+  const d = (...x) => x.map((detail) => ({ detail }));
+  const said = (list) => list.map((p) => p.detail);
+  const mixed = d('X-Ekseni 8.3 (İzleme İvmeölçeri)', 'X-Ekseni 8.4 Negatif (Kontrol İvmeölçeri)', 'X-Ekseni 8.3 (Kontrol İvmeölçeri)', 'X-Ekseni 8.4 Pozitif (Kontrol İvmeölçeri)');
+  assert.deepEqual(said(chartOrder(mixed)), ['X-Ekseni 8.3 (Kontrol İvmeölçeri)', 'X-Ekseni 8.3 (İzleme İvmeölçeri)', 'X-Ekseni 8.4 Pozitif (Kontrol İvmeölçeri)', 'X-Ekseni 8.4 Negatif (Kontrol İvmeölçeri)']);
+  // Two that say the same are not moved.
+  const same = d('X-Ekseni (İzleme İvmeölçeri)', 'X-Ekseni (Kontrol İvmeölçeri)', 'X-Ekseni (İzleme İvmeölçeri)');
+  assert.equal(chartOrder(same), same);
+  assert.deepEqual(chartGaps(d('X-Ekseni (Kontrol İvmeölçeri)', 'Y-Ekseni Pozitif', 'Z-Ekseni Pozitif', 'Z-Ekseni Negatif', 'Monitoring Accelerometer, Ratio to Control')), ['kontrol ivmeölçeri grafiği yok', 'X-Ekseni: izleme ivmeölçeri grafiği yok', 'Y-Ekseni: negatif yön grafiği yok']);
+  assert.deepEqual(chartGaps(d('', 'X-Ekseni')), []);
+  assert.equal(captionOf({ name: 'Şok Testi', nameEn: 'Shock Test' }, 'veri', 'X-Ekseni (Kontrol İvmeölçerleri)', 'en'), 'X-Axis Shock Test Data (Control Accelerometers)');
+});
+
+test('the report has room for four photos: every test, before and after, every axis', () => {
+  const item = (test, group, detail) => ({ test, group, detail });
+  const all = ['a', 'b'].flatMap((t) => ['X', 'Y', 'Z'].flatMap((x) => ['once', 'sonra'].map((g) => item(t, g, x))));
+  const four = pickPhotos(all);
+  assert.equal(four.length, 4);
+  assert.deepEqual([new Set(four.map((x) => x.test)).size, new Set(four.map((x) => x.group)).size, new Set(four.map((x) => x.detail)).size], [2, 2, 3]);
+  assert.deepEqual(four, all.filter((x) => four.includes(x)));
+  assert.equal(new Set(four.map((x) => x.test + x.group)).size, 4);
+  assert.equal(pickPhotos(all.slice(0, 3)).length, 3);
+});
+
+test('photos left out are told and not kept in the file', async () => {
+  const s = emptyState();
+  const id = dispatch(s, { type: 'project/create', no: 1, name: 'Bir', folder: 'x' });
+  const t = dispatch(s, { type: 'project/add-test', id, test: { name: 'Şok Testi', folder: 'A' } });
+  const six = ['1', '2', '3', '4', '5', '6'].map((n) => ({ name: `${n}.jpg` }));
+  const r = await buildReport({ template: template(), project: s.projects[0], instruments: [], files: { [t]: { once: six, veri: [{ name: '6.jpg' }] } }, pathOf: (_t, _g, n) => n, loadPicture: async (f) => ({ data: Buffer.from(f), ext: 'jpeg', width: 4, height: 3 }) });
+  const zip = readZip(r.bytes);
+  const xml = zip.get('word/document.xml').toString();
+  const rels = zip.get('word/_rels/document.xml.rels').toString();
+  assert.deepEqual(plain(xml).match(/FOTOĞRAF 5\.\d/g), ['FOTOĞRAF 5.1', 'FOTOĞRAF 5.2', 'FOTOĞRAF 5.3', 'FOTOĞRAF 5.4']);
+  const used = [...xml.matchAll(/r:embed="([^"]+)"/g)].map((m) => m[1]);
+  // The sixth photo is left out, but the same picture is a chart too.
+  assert.equal(new Set(used).size, 5);
+  for (const x of used) assert.ok(zip.has(`word/${new RegExp(`Id="${x}"[^>]*Target="([^"]+)"`).exec(rels)[1]}`));
+  assert.equal([...zip.keys()].filter((k) => k.startsWith('word/media/')).length, 5);
+  assert.ok(r.warnings.some((w) => /6 fotoğraftan 4 tanesi/.test(w)));
+});
+
 test('charts stand axis by axis, the shaker follows the devices, old calibrations are told', async () => {
   const draft = async (report, names, captions) => {
     const s = emptyState();
@@ -179,13 +221,13 @@ test('charts stand axis by axis, the shaker follows the devices, old calibration
   };
   const captions = { 'a.png': 'Y-Ekseni', 'b.png': 'X-Ekseni', 'c.png': 'Y-Ekseni' };
   const tr = await draft('akredite', ['Servohidrolik Sarsıcı'], captions);
-  assert.deepEqual(tr.text.match(/^([XYZ]-Ekseni$|ŞEKİL 4\.1\.3\.\d)/gm), ['ŞEKİL 4.1.3.1', 'Y-Ekseni', 'ŞEKİL 4.1.3.2', 'ŞEKİL 4.1.3.3', 'X-Ekseni', 'ŞEKİL 4.1.3.4']);
+  assert.deepEqual(tr.text.match(/^([XYZ]-Ekseni Titreşim Test Verisi$|ŞEKİL 4\.1\.3\.[\d.]+(?=\. ))/gm), ['ŞEKİL 4.1.3.1', 'Y-Ekseni Titreşim Test Verisi', 'ŞEKİL 4.1.3.1.1', 'ŞEKİL 4.1.3.1.2', 'X-Ekseni Titreşim Test Verisi', 'ŞEKİL 4.1.3.2.1']);
   assert.match(tr.text, /Servohidrolik Sarsıcı ile\./);
   assert.ok(tr.warnings.some((w) => /Kalibrasyonu testten önce bitmiş: Servo/.test(w)));
   assert.ok(tr.warnings.some((w) => /“-” yazıldı/.test(w)));
   const en = await draft('non-accredited', ['Servohidrolik Sarsıcı'], captions);
   assert.match(en.text, /servohydraulic shaker/);
-  assert.match(en.text, /^Y-Axis$/m);
+  assert.match(en.text, /^Y-Axis Vibration Test Data$/m);
   assert.match(en.text, /\[Test duration\]/);
   assert.ok(!en.gaps.some((g) => /eklenmedi|yazılmadı|numarası/.test(g)), en.gaps.join());
   // The next chapter starts a page by itself: a break on a line of its own could
@@ -195,7 +237,7 @@ test('charts stand axis by axis, the shaker follows the devices, old calibration
   const two = await draft('akredite', ['Servohidrolik Sarsıcı', 'Elektrodinamik Sarsıcı'], {});
   assert.match(two.text, /Elektrodinamik Sarsıcı ile\./);
   assert.ok(two.warnings.some((w) => /İki tür sarsıcı/.test(w)));
-  assert.ok(!/^[XYZ]-Ekseni$/m.test(two.text));
+  assert.ok(!/^[XYZ]-Ekseni/m.test(two.text));
 });
 
 test('a file that is not the template is refused', async () => {

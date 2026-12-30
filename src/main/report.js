@@ -59,6 +59,8 @@ const upper = (s, lang) => s.toLocaleUpperCase(lang === 'en' ? 'en' : 'tr');
 // "X-Ekseni", "Pozitif" … as written on the photo, for an English report.
 const DETAIL_EN = [
   [/\b([XYZ])[\s-]*Eksen(i)?(?![a-zçğıöşü])/gi, '$1-Axis'],
+  [/Kontrol İvmeölçerleri/gi, 'Control Accelerometers'],
+  [/İzleme İvmeölçerleri/gi, 'Monitoring Accelerometers'],
   [/Kontrol İvmeölçeri/gi, 'Control Accelerometer'],
   [/İzleme İvmeölçeri/gi, 'Monitoring Accelerometer'],
   [/Pozitif/gi, 'Positive'],
@@ -91,6 +93,57 @@ export const axisOf = (detail = '') => {
   const named = unique([...detail.matchAll(/(?<![\p{L}\d])[XYZ](?![\p{L}\d])/giu)].map((m) => m[0].toUpperCase()));
   return named.length === 1 ? named[0] : null;
 };
+
+// Which way and from which accelerometer a chart is, by its caption: 0, 1, or
+// -1 when it does not say.
+const DIRECTION = [/(?<!\p{L})(pozitif|positive)(?!\p{L})/iu, /(?<!\p{L})(negatif|negative)(?!\p{L})/iu];
+const CHANNEL = [/(?<!\p{L})(kontrol|control)(?!\p{L})/iu, /(?<!\p{L})([İi]zleme|monitoring)(?!\p{L})/iu];
+const directionOf = (d) => DIRECTION.findIndex((re) => re.test(d));
+// "Monitoring Accelerometer, Ratio to Control" is a monitoring one.
+const channelOf = (d) => (CHANNEL[1].test(d) ? 1 : CHANNEL[0].test(d) ? 0 : -1);
+const alike = (pics) => new Set(pics.map((p) => p.detail)).size < pics.length;
+
+// Charts step by step as first met, in each the positive way first and the
+// control accelerometer before the monitoring one. Left as they are when two
+// say the same: one could end up under another step.
+export function chartOrder(pics) {
+  if (alike(pics)) return pics;
+  const step = (d) => [...DIRECTION, ...CHANNEL].reduce((t, re) => t.replace(re, ''), d).replace(/\([^()]*\)/g, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('tr');
+  const steps = [...new Set(pics.map((p) => step(p.detail)))];
+  const key = (p, i) => [steps.indexOf(step(p.detail)), directionOf(p.detail), channelOf(p.detail), i];
+  return pics
+    .map((p, i) => [key(p, i), p])
+    .sort(([a], [b]) => a.map((x, i) => x - b[i]).find(Boolean) ?? 0)
+    .map(([, p]) => p);
+}
+
+// The other half that is missing: a way or an accelerometer, axis by axis.
+export function chartGaps(pics) {
+  const out = [];
+  for (const axis of [null, ...unique(pics.map((p) => axisOf(p.detail)))]) {
+    const part = pics.filter((p) => axisOf(p.detail) === axis).map((p) => p.detail);
+    const at = axis ? `${axis}-Ekseni: ` : '';
+    const way = (n) => part.some((d) => directionOf(d) === n);
+    const from = (n) => part.some((d) => channelOf(d) === n);
+    if (way(0) !== way(1)) out.push(`${at}${way(0) ? 'negatif' : 'pozitif'} yön grafiği yok`);
+    if (from(0) !== from(1)) out.push(`${at}${from(0) ? 'izleme' : 'kontrol'} ivmeölçeri grafiği yok`);
+  }
+  return out;
+}
+
+// The few photos the report has room for: every test first, then before and
+// after, then both of each test, then every axis. They keep their order.
+export const MAX_PHOTOS = 4;
+export function pickPhotos(items, max = MAX_PHOTOS) {
+  const picked = new Set();
+  const fresh = (x, key) => ![...picked].some((y) => key(y) === key(x));
+  while (picked.size < Math.min(max, items.length)) {
+    const score = (x) => 8 * fresh(x, (y) => y.test) + 4 * fresh(x, (y) => y.group) + 2 * fresh(x, (y) => `${y.test} ${y.group}`) + fresh(x, (y) => y.detail);
+    const left = items.filter((x) => !picked.has(x));
+    picked.add(left.reduce((best, x) => (score(x) > score(best) ? x : best)));
+  }
+  return items.filter((x) => picked.has(x));
+}
 
 // Hand order first, then the rest as listed.
 export function ordered(files, order = []) {
@@ -168,7 +221,7 @@ function setText(p, text, gaps, { bold = null } = {}) {
 const ARIAL = W('rFonts', ' w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"');
 const RPR = (size, bold = false) => W('rPr', '', [ARIAL, ...(bold ? [W('b')] : []), val('sz', size), val('szCs', size)]);
 
-function para(text, gaps, { bullet = false, center = false, size = 22, bold = false, keep = false, before = 60, after = 60 } = {}) {
+function para(text, gaps, { bullet = false, center = false, size = 22, bold = false, italic = false, keep = false, before = 60, after = 60 } = {}) {
   const pPr = W('pPr', '', [
     ...(keep ? [W('keepNext')] : []),
     W('spacing', ` w:before="${before}" w:after="${after}"`),
@@ -176,6 +229,7 @@ function para(text, gaps, { bullet = false, center = false, size = 22, bold = fa
     ...(center ? [val('jc', 'center')] : []),
   ]);
   const runs = makeRuns(text, RPR(size, bold), gaps);
+  if (italic) for (const r of runs) kid(r, 'w:rPr').c.splice(bold ? 2 : 1, 0, W('i'));
   if (bullet) runs.unshift(W('r', '', [RPR(size), W('t', '', ['•']), W('tab')]));
   return W('p', '', [pPr, ...runs]);
 }
@@ -479,8 +533,8 @@ export async function buildReport({ template, project, instruments, files, pathO
       }
       let rel = cache.get(file);
       if (!rel) {
-        rel = `rIdXloer${newRels.length + 1}`;
-        const name = `media/xloer${newRels.length + 1}.${pic.ext}`;
+        rel = `rIdXloer${cache.size + 1}`;
+        const name = `media/xloer${cache.size + 1}.${pic.ext}`;
         zip.set(`word/${name}`, pic.data);
         newRels.push(`<Relationship Id="${rel}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${name}"/>`);
         used.add(pic.ext);
@@ -491,13 +545,15 @@ export async function buildReport({ template, project, instruments, files, pathO
     return out;
   }
   // number: "4.1.2.1" for a figure, "5.1" for a photo.
+  const shown = new Set();
   const framed = (p, word, number, test, group) => (maxW, maxH) => {
+    shown.add(p.rel);
     const lines = both
       ? [`${upper(WORDS.tr[word], 'tr')} ${number}. ${captionOf(test, group, p.detail, 'tr')}`, `${upper(WORDS.en[word], 'en')} ${number}. ${captionOf(test, group, p.detail, 'en')}`]
       : [`${words[word]} ${number}. ${captionOf(test, group, p.detail, lang)}`];
     return [
-      W('p', '', [W('pPr', '', [W('spacing', ' w:before="80" w:after="40"'), val('jc', 'center')]), picture(nextId++, p.rel, p.pic, maxW, maxH)]),
-      ...lines.map((l) => para(l, gaps, { center: true, size: 18, bold: true, before: 0, after: 40 })),
+      W('p', '', [W('pPr', '', [W('spacing', ' w:before="160" w:after="120"'), val('jc', 'center')]), picture(nextId++, p.rel, p.pic, maxW, maxH)]),
+      ...lines.map((l, i) => para(l, gaps, { center: true, size: 18, bold: true, italic: word === 'figure', before: 0, after: i === lines.length - 1 ? 140 : 40 })),
     ];
   };
 
@@ -530,29 +586,31 @@ export async function buildReport({ template, project, instruments, files, pathO
       pPr.c.splice(at < 0 ? pPr.c.length : at, 0, clone(ind));
     });
   }
-  // "4.1.3.1 X-Ekseni", numbered on by the template's own list.
+  // "4.1.3.1 X-Ekseni Titreşim Test Verisi", numbered on by the template's own list.
   const list = headings.flat().map((p) => kid(kid(p, 'w:pPr'), 'w:numPr')).find((x) => x && kid(x, 'w:numId'));
-  const axisHead = (axis) => {
-    const p = para(both ? `${axis}-Ekseni / ${axis}-Axis` : lang === 'en' ? `${axis}-Axis` : `${axis}-Ekseni`, gaps, { bold: true, keep: true, before: 120, after: 80 });
+  const axisHead = (axis, test) => {
+    const said = (l) => captionOf(test, 'veri', `${axis}-Ekseni`, l);
+    const p = para(both ? `${said('tr')} / ${said('en')}` : said(lang), gaps, { bold: true, keep: true, before: 120, after: 80 });
     const pPr = kid(p, 'w:pPr');
     if (list) pPr.c.splice(1, 0, W('numPr', '', [val('ilvl', 3), clone(kid(list, 'w:numId'))]));
     pPr.c.push(W('ind', ' w:left="1985" w:hanging="1100"'), val('outlineLvl', 3), RPR(22, true));
     return p;
   };
   // Tables of a test's charts, axis by axis; as one when no axis is named.
-  const byAxis = (pics, make) => {
+  // make(pics, under): under is the axis heading's own number, "2.", or ''.
+  const byAxis = (pics, test, make) => {
     const axes = unique(pics.map((p) => axisOf(p.detail)));
-    if (!axes.length) return [make(pics, 0), spacer()];
-    let done = 0;
+    if (!axes.length) return [make(pics, ''), spacer()];
+    let nth = 0;
     return [null, ...axes].flatMap((axis) => {
       const part = pics.filter((p) => axisOf(p.detail) === axis);
       if (!part.length) return [];
-      const made = [...(axis ? [axisHead(axis)] : []), make(part, done), spacer()];
-      done += part.length;
-      return made;
+      return [...(axis ? [axisHead(axis, test)] : []), make(part, axis ? `${++nth}.` : ''), spacer()];
     });
   };
   const pageBreak = () => W('p', '', [W('r', '', [W('br', ' w:type="page"')])]);
+  // Two charts to a page: the English and two-language pages have less room.
+  const chartHeight = both ? 4300 : lang === 'en' ? 4500 : 4700;
   const testBody = [];
   const photoItems = [];
   const noPhotos = [];
@@ -570,18 +628,30 @@ export async function buildReport({ template, project, instruments, files, pathO
     if (profile.length) testBody.push(pictureTable(profile.map((p, i) => framed(p, 'figure', `${no}.1.${i + 1}`, test, 'profil')), 1, 4600), spacer());
     const setup = await pictures(test, 'duzenek');
     testBody.push(clone(heads[1]), ...(setup.length ? [pictureTable(setup.map((p, i) => framed(p, 'figure', `${no}.2.${i + 1}`, test, 'duzenek')), 1, 5000), spacer()] : [para(gapText('Test düzeneği fotoğrafı eklenmedi', lang), gaps)]));
-    const data = await pictures(test, 'veri');
-    testBody.push(clone(heads[2]), ...(data.length ? byAxis(data, (part, done) => pictureTable(part.map((p, i) => framed(p, 'figure', `${no}.3.${done + i + 1}`, test, 'veri')), 1, 5000)) : [para(gapText('Test verisi grafiği eklenmedi', lang), gaps), W('p')]));
+    const charts = await pictures(test, 'veri');
+    // Put in order by hand, they stay so.
+    const data = test.order.veri?.length ? charts : chartOrder(charts);
+    if (alike(charts)) warnings.push(`${test.name} › Test verisi: aynı açıklamalı grafikler var, sıraları değiştirilmedi. Adımı ve yönü açıklamaya yaz (ör. “X-Ekseni 8.3 (Kontrol İvmeölçeri)”).`);
+    const lacking = chartGaps(data);
+    if (lacking.length) warnings.push(`${test.name} › Test verisi: ${lacking.join(', ')}.`);
+    testBody.push(clone(heads[2]), ...(data.length ? byAxis(data, test, (part, under) => pictureTable(part.map((p, i) => framed(p, 'figure', `${no}.3.${under}${i + 1}`, test, 'veri')), 1, chartHeight)) : [para(gapText('Test verisi grafiği eklenmedi', lang), gaps), W('p')]));
     // 5. photos, test by test: before and after of each axis together.
     const shots = { once: await pictures(test, 'once'), sonra: await pictures(test, 'sonra') };
-    const add = (p, group) => photoItems.push((w, h) => framed(p, 'photo', `5.${++photoNo}`, test, group)(w, h));
+    const add = (p, group) => photoItems.push({ test: test.id, group, detail: p.detail, rel: p.rel, make: (w, h) => framed(p, 'photo', `5.${++photoNo}`, test, group)(w, h) });
     for (const detail of new Set([...shots.once, ...shots.sonra].map((p) => p.detail))) {
       for (const group of ['once', 'sonra']) for (const p of shots[group]) if (p.detail === detail) add(p, group);
     }
     for (const group of ['once', 'sonra']) if (!shots[group].length) noPhotos.push(para(`[${captionOf(test, group, '', lang).replace(/[[\]]/g, '')}: ${lang === 'en' ? 'photo not added' : 'fotoğraf eklenmedi'}]`, gaps));
   }
   // A picture reused in Word: tables are made in reading order, so photos last.
-  const photos = [...noPhotos, ...(photoItems.length ? [pictureTable(photoItems, 2, 4700), W('p')] : [])];
+  const chosen = pickPhotos(photoItems);
+  if (chosen.length < photoItems.length) warnings.push(`Fotoğraflar bölümüne ${photoItems.length} fotoğraftan ${chosen.length} tanesi kondu (en fazla ${MAX_PHOTOS}).`);
+  const photos = [...noPhotos, ...(chosen.length ? [pictureTable(chosen.map((x) => x.make), 2, 4700), W('p')] : [])];
+  // Those left out do not swell the file either, unless shown elsewhere.
+  for (const { rel } of photoItems) {
+    const i = shown.has(rel) ? -1 : newRels.findIndex((r) => r.includes(`Id="${rel}"`));
+    if (i >= 0) zip.delete(`word/${/Target="([^"]+)"/.exec(newRels.splice(i, 1)[0])[1]}`);
+  }
   if (!project.tests.length) testBody.push(para(gapText('Projeye test eklenmedi', lang), gaps));
   body.c.splice(from, samples.length, ...testBody);
 

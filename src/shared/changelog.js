@@ -8,6 +8,18 @@ export const KINDS = { new: 'Yeni', better: 'İyileştirme', fix: 'Düzeltme' };
 
 export const CHANGELOG = [
   {
+    version: '1.25.2',
+    date: '2026-12-29',
+    title: 'Rapor düzeni',
+    items: [
+      ['better', 'Raporda eksen başlıkları testin adını da yazar (4.1.3.1 X-Ekseni Titreşim Test Verisi); şekiller her eksende baştan numaralanır'],
+      ['better', 'Aynı adımın grafikleri yan yana gelir: önce pozitif sonra negatif yön, önce kontrol sonra izleme ivmeölçeri. Elle verilen sıra korunur'],
+      ['new', 'Bir eksende yönün ya da ivmeölçerin öteki grafiği eksikse rapor hazırlanırken bildirilir'],
+      ['better', 'Fotoğraflar bölümüne en fazla 4 fotoğraf konur: önce her test, sonra öncesi ve sonrası, sonra her eksen. Kaç fotoğrafın dışarıda kaldığı bildirilir'],
+      ['better', 'Resimlerin çevresinde daha çok boşluk var, şekil yazıları italik'],
+    ],
+  },
+  {
     version: '1.25.1',
     date: '2026-12-29',
     title: 'İş takibi, proje adını değiştirme, rapor düzeltmeleri',
